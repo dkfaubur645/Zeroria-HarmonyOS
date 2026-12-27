@@ -1,0 +1,88 @@
+[
+  {
+    "schema": 2,
+    "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "device": "11111111-1111-4111-8111-111111111111",
+    "seq": 1,
+    "time": 1700000000000,
+    "kind": "device",
+    "target": "11111111-1111-4111-8111-111111111111",
+    "data": {
+      "name": "测试设备 A",
+      "options": {
+        "progress": true
+      }
+    }
+  },
+  {
+    "schema": 2,
+    "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "device": "11111111-1111-4111-8111-111111111111",
+    "seq": 2,
+    "time": 1700000001000,
+    "kind": "book",
+    "target": "22222222-2222-4222-8222-222222222222",
+    "data": {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "title": "测试书",
+      "author": "示例作者",
+      "fileType": "txt",
+      "comic": false,
+      "archive": false,
+      "size": 448,
+      "content": {
+        "syncId": "22222222-2222-4222-8222-222222222222",
+        "title": "测试书",
+        "author": "示例作者",
+        "description": "",
+        "fileType": "txt",
+        "totalChapters": 1,
+        "chapterSplitMode": 0,
+        "createdAt": 1700000000000,
+        "contentHash": "c07d7cb15edad8732d0b0dc855105b148d58ea645b6742c2247864e145b53264"
+      },
+      "category": "未分类",
+      "finished": 0,
+      "progress": {
+        "currentChapterIndex": 0,
+        "currentPageIndex": 0,
+        "currentPageStartOffset": 0,
+        "scrollY": 0,
+        "chapterTitle": "第一章"
+      },
+      "bookmarks": [],
+      "notes": []
+    }
+  },
+  {
+    "schema": 2,
+    "id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "device": "11111111-1111-4111-8111-111111111111",
+    "seq": 3,
+    "time": 1700000002000,
+    "kind": "book",
+    "target": "22222222-2222-4222-8222-222222222222",
+    "parents": [
+      "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    ],
+    "data": {
+      "progress": {
+        "currentChapterIndex": 0,
+        "chapterTitle": "第一章",
+        "currentPageIndex": 0,
+        "currentPageStartOffset": 29,
+        "scrollY": 0,
+        "textAnchor": {
+          "v": 1,
+          "unit": "utf16",
+          "offset": 24,
+          "length": 62,
+          "bodyHash": "d2c7887f76f1a6d0736a067d29ab730548f9d5c7663d3232b22c5a339468a064",
+          "before": 24,
+          "width": 48,
+          "contextHash": "25a8ba015c12dbb921f1e48a9175ee586d4d44bc1d0a40d03c4edce11d742aee"
+        }
+      }
+    }
+  }
+]

@@ -15,7 +15,10 @@ export class LibraryStore {
       // A previous known-good copy protects the bookshelf from interrupted writes or malformed JSON.
       snapshot = LibraryStore.readSnapshot(`${path}.bak`);
     }
-    return snapshot === undefined ? new LibrarySnapshot() : LibraryStore.normalizeSnapshot(snapshot);
+    if (!snapshot && (fs.accessSync(path) || fs.accessSync(path + '.bak'))) {
+      throw new Error('书库文件异常，已停止写入。请从恢复点恢复');
+    }
+    return snapshot ?? new LibrarySnapshot();
   }
 
   static save(context: common.UIAbilityContext, snapshot: LibrarySnapshot): void {
@@ -33,11 +36,18 @@ export class LibraryStore {
       !snapshot.books.some((item: BookRecord): boolean => item.id === stored.id) &&
       !snapshot.syncTombstones.some((item): boolean => item.type === 'book' && item.syncId === stored.syncId))
       .forEach((stored: BookRecord): void => { snapshot.books.push(stored); });
-    LibraryStore.writeAtomic(`${root}/${LIBRARY_FILE}`, JSON.stringify(snapshot), true);
+    if (current && current.revision > (snapshot.revision ?? 0) &&
+      (current.operationId ?? '') !== (snapshot.operationId ?? '')) throw new Error('书库已更新，请重新打开');
+    if (!current && fs.accessSync(root + '/' + LIBRARY_FILE) &&
+      !LibraryStore.readSnapshot(root + '/' + LIBRARY_FILE + '.bak')) throw new Error('已停止写入损坏的书库');
+    snapshot.revision = Math.max(snapshot.revision ?? 0, current?.revision ?? 0) + 1;
+    LibraryStore.writeAtomic(root + '/' + LIBRARY_FILE, JSON.stringify(snapshot), true);
   }
 
   static normalizeSnapshot(snapshot: LibrarySnapshot): LibrarySnapshot {
     const defaults = new ReaderSettings();
+    if (!Number.isSafeInteger(snapshot.revision) || snapshot.revision < 0) snapshot.revision = 0;
+    if (!snapshot.operationId) snapshot.operationId = '';
     if (snapshot.books === undefined) {
       snapshot.books = new Array<BookRecord>();
     }
@@ -144,7 +154,12 @@ export class LibraryStore {
         return new Array<ChapterRecord>();
       }
       return chapters.filter((chapter: ChapterRecord): boolean => chapter !== undefined).map((chapter: ChapterRecord): ChapterRecord =>
-        new ChapterRecord(chapter.title ?? '', chapter.content ?? ''));
+        {
+          const item = new ChapterRecord(chapter.title ?? '', chapter.content ?? '');
+          item.key = chapter.key;
+          item.images = chapter.images;
+          return item;
+        });
     } catch (error) {
       return new Array<ChapterRecord>();
     }
@@ -155,12 +170,14 @@ export class LibraryStore {
   }
 
   static bookDirectory(context: common.UIAbilityContext, bookId: string): string {
+    LibraryStore.assertId(bookId);
     const path = `${LibraryStore.rootDir(context)}/books/${bookId}`;
     LibraryStore.ensureDirectory(path);
     return path;
   }
 
   static deleteBookFiles(context: common.UIAbilityContext, bookId: string): void {
+    LibraryStore.assertId(bookId);
     const path = `${LibraryStore.rootDir(context)}/books/${bookId}`;
     LibraryStore.deleteRecursively(path);
   }
@@ -194,35 +211,99 @@ export class LibraryStore {
     }
   }
 
-  private static rootDir(context: common.UIAbilityContext): string {
-    return `${context.filesDir}/novelreader`;
+  static rootDir(context: common.UIAbilityContext): string {
+    return context.filesDir + '/novelreader';
+  }
+
+  static assertId(id: string): void {
+    if (!id || id.length > 250 || id === '.' || id === '..' || /[\\/\u0000-\u001f]/.test(id)) {
+      throw new Error('无效的书籍标识');
+    }
+  }
+
+  static unique(prefix: string): string {
+    return prefix + '-' + Date.now() + '-' + Math.floor(Math.random() * 0x100000000).toString(16) +
+      Math.floor(Math.random() * 0x100000000).toString(16);
+  }
+
+  static clone(snapshot: LibrarySnapshot): LibrarySnapshot {
+    return JSON.parse(JSON.stringify(snapshot)) as LibrarySnapshot;
+  }
+
+  // A generation owns its files. Stage a new payload under a fresh path and only
+  // publish references after validation. Never truncate paths in a live generation.
+  static generation(context: common.UIAbilityContext, bookId: string): string {
+    const dir = LibraryStore.bookDirectory(context, bookId) + '/' + LibraryStore.unique('version');
+    LibraryStore.ensureDirectory(dir);
+    return dir;
+  }
+
+  static history(context: common.UIAbilityContext): string[] {
+    const dir = LibraryStore.rootDir(context) + '/recovery';
+    if (!fs.accessSync(dir)) return [];
+    return fs.listFileSync(dir).filter((name: string): boolean =>
+      /^[0-9]+-[a-z]+-[a-z0-9-]+\.json$/.test(name)).sort().reverse();
+  }
+
+  // The current JSON is the commit point. An interrupted staging operation
+  // leaves either a usable old index or a complete new index with an undo copy.
+  static checkpoint(context: common.UIAbilityContext, reason: string, expectedRevision: number): string {
+    const old = LibraryStore.load(context);
+    if (old.revision !== expectedRevision) throw new Error('书库已发生变化，请重新预览');
+    const dir = LibraryStore.rootDir(context) + '/recovery';
+    LibraryStore.ensureDirectory(dir);
+    const token = Date.now() + '-' + LibraryStore.unique(reason);
+    LibraryStore.writeAtomic(dir + '/' + token + '.json', JSON.stringify(old));
+    return token;
+  }
+
+  static commit(context: common.UIAbilityContext, next: LibrarySnapshot, reason: string, prepared: string = ''): void {
+    const token = prepared || LibraryStore.checkpoint(context, reason, next.revision);
+    if (LibraryStore.load(context).revision !== next.revision) throw new Error('书库已发生变化，请重试');
+    next.operationId = token;
+    next.revision++;
+    LibraryStore.writeAtomic(LibraryStore.rootDir(context) + '/' + LIBRARY_FILE, JSON.stringify(next), true);
+  }
+
+  static recover(context: common.UIAbilityContext, name: string): LibrarySnapshot {
+    if (!LibraryStore.history(context).includes(name)) throw new Error('该恢复点不存在');
+    const old = LibraryStore.readSnapshot(LibraryStore.rootDir(context) + '/recovery/' + name);
+    if (!old) throw new Error('恢复点损坏，当前书库未改动');
+    const current = LibraryStore.load(context);
+    const next = LibraryStore.normalizeSnapshot(old);
+    next.syncDeviceId = current.syncDeviceId;
+    next.revision = current.revision;
+    LibraryStore.commit(context, next, 'undo');
+    return next;
   }
 
   private static readSnapshot(path: string): LibrarySnapshot | undefined {
     try {
-      const json = fs.readTextSync(path);
-      return json.trim().length === 0 ? undefined : JSON.parse(json) as LibrarySnapshot;
+      const data = JSON.parse(fs.readTextSync(path)) as LibrarySnapshot;
+      if (!data || !Array.isArray(data.books) ||
+        data.books.some((b: BookRecord): boolean => !b || typeof b.id !== 'string' || !b.id) ||
+        (data.notes !== undefined && !Array.isArray(data.notes)) ||
+        (data.bookmarks !== undefined && !Array.isArray(data.bookmarks))) return undefined;
+      return LibraryStore.normalizeSnapshot(data);
     } catch (error) {
       return undefined;
     }
   }
 
   static writeAtomic(path: string, content: string, keepBackup: boolean = false): void {
-    const temporary = `${path}.tmp`;
-    LibraryStore.writeText(temporary, content);
-    if (keepBackup) {
-      try {
-        if (fs.accessSync(path)) fs.copyFileSync(path, `${path}.bak`);
-      } catch (error) {
-        // The first save has no previous copy.
-      }
-    }
+    const temporary = path + '.tmp';
     try {
+      LibraryStore.writeText(temporary, content);
+      if (fs.readTextSync(temporary) !== content) throw new Error('写入不完整，请检查设备存储空间');
+      if (keepBackup && fs.accessSync(path) && LibraryStore.readSnapshot(path) !== undefined) {
+        const backup = path + '.bak';
+        fs.copyFileSync(path, backup + '.tmp');
+        if (!LibraryStore.readSnapshot(backup + '.tmp')) throw new Error('保存恢复副本失败');
+        fs.renameSync(backup + '.tmp', backup);
+      }
       fs.renameSync(temporary, path);
-    } catch (error) {
-      // Some document providers do not replace an existing file on rename.
-      LibraryStore.writeText(path, content);
-      LibraryStore.deleteRecursively(temporary);
+    } finally {
+      if (fs.accessSync(temporary)) LibraryStore.deleteRecursively(temporary);
     }
   }
 
@@ -230,6 +311,7 @@ export class LibraryStore {
     const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
     try {
       fs.writeSync(file.fd, content);
+      if (typeof fs.fsyncSync === 'function') fs.fsyncSync(file.fd);
     } finally {
       fs.closeSync(file);
     }

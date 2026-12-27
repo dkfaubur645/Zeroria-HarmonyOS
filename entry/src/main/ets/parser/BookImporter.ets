@@ -7,8 +7,10 @@ import { BookRecord, ImportResult, ParsedBook } from '../model/Models';
 import { EpubParser } from './EpubParser';
 import { TxtParser } from './TxtParser';
 
+export type DuplicateChoice = (title: string, count: number) => Promise<string>;
+
 export class BookImporter {
-  static async selectAndImport(context: common.UIAbilityContext): Promise<ImportResult> {
+  static async selectAndImport(context: common.UIAbilityContext, decide?: DuplicateChoice): Promise<ImportResult> {
     const options = new picker.DocumentSelectOptions();
     options.fileSuffixFilters = ['电子书|.txt,.epub'];
     options.maxSelectNumber = 20;
@@ -39,11 +41,17 @@ export class BookImporter {
           parsed = await EpubParser.parse(originalPath, `${bookDir}/epub_extract`, fileName, `${bookDir}/media`);
         }
 
-        const existing = snapshot.books.find((item: BookRecord): boolean =>
+        const matches = snapshot.books.filter((item: BookRecord): boolean =>
           item.title.trim().toLowerCase() === parsed.title.trim().toLowerCase() &&
           item.author.trim().toLowerCase() === parsed.author.trim().toLowerCase() &&
           item.fileType === parsed.fileType);
-        if (existing !== undefined) {
+        const choice = matches.length && decide ? await decide(parsed.title, matches.length) : 'copy';
+        if (choice === 'skip') {
+          LibraryStore.deleteBookFiles(context, bookId);
+          continue;
+        }
+        if (choice === 'replace' && matches.length === 1) {
+          const existing = matches[0];
           if (OnlineDownloadManager.shared().isRunning()) {
             throw new Error('已有下载任务，请先完成或取消下载，再替换同名书籍');
           }
@@ -58,6 +66,8 @@ export class BookImporter {
         const now = Date.now();
         const book = new BookRecord();
         book.id = bookId;
+        book.syncId = util.generateRandomUUID();
+        book.availableChapters = parsed.chapters.length;
         book.title = parsed.title;
         book.author = parsed.author;
         book.description = parsed.description;
@@ -79,15 +89,14 @@ export class BookImporter {
     }
 
     snapshot.books.sort((left: BookRecord, right: BookRecord) => right.updatedAt - left.updatedAt);
-    LibraryStore.save(context, snapshot);
+    if (result.updatedCount || result.books.length) LibraryStore.commit(context, snapshot, 'import');
     return result;
   }
 
   private static updateExistingBook(context: common.UIAbilityContext, book: BookRecord, parsed: ParsedBook,
     importedPath: string, extension: string, sourceMediaDir: string = ''): void {
-    const directory = LibraryStore.bookDirectory(context, book.id);
-    const chapterPath = book.chapterFilePath === undefined || book.chapterFilePath.length === 0 ?
-      `${directory}/chapters.json` : book.chapterFilePath;
+    const directory = LibraryStore.generation(context, book.id);
+    const chapterPath = directory + '/chapters.json';
     const originalPath = `${directory}/original.${extension}`;
     fs.copyFileSync(importedPath, originalPath);
     const targetMediaDir = `${directory}/media`;
@@ -121,6 +130,8 @@ export class BookImporter {
     book.availableChapters = parsed.chapters.length;
     book.downloadComplete = true;
     book.downloadKey = '';
+    book.origin = undefined;
+    book.position = undefined;
     book.downloadRevision = (book.downloadRevision ?? 0) + 1;
     book.currentChapterIndex = Math.max(0, Math.min(book.currentChapterIndex, parsed.chapters.length - 1));
     book.currentPageIndex = 0;
@@ -149,6 +160,7 @@ export class BookImporter {
 
   private static decodeTextFile(path: string): string {
     const stat = fs.statSync(path);
+    if (stat.size === 0 || stat.size > 64 * 1024 * 1024) throw new Error('TXT 文件为空或大于 64 MiB');
     const buffer = new ArrayBuffer(stat.size);
     const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
     let readLength = 0;
@@ -157,6 +169,7 @@ export class BookImporter {
     } finally {
       fs.closeSync(file);
     }
+    if (readLength !== stat.size) throw new Error('TXT 文件读取不完整');
     const bytes = new Uint8Array(buffer, 0, readLength);
     const utf8 = util.TextDecoder.create('utf-8').decodeToString(bytes);
     const replacementCount = BookImporter.countReplacementCharacters(utf8);

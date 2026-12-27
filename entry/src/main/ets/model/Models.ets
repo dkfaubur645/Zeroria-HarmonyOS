@@ -1,4 +1,16 @@
+export class TextPosition {
+  offset: number = 0;
+  bodyOffset: number = 0;
+  before: string = '';
+  after: string = '';
+  chapterTitle: string = '';
+  chapterKey: string = '';
+  contentHash: string = '';
+}
+
 export class ChapterRecord {
+  key?: string;
+  images?: string[];
   title: string = '';
   content: string = '';
 
@@ -15,6 +27,9 @@ export class BookRecord {
   fileType: string = '';
   category: string = '未分类';
   description: string = '';
+  stableSource?: string;
+  restoredFrom?: string;
+  position?: TextPosition;
   originalFilePath: string = '';
   chapterFilePath: string = '';
   totalChapters: number = 0;
@@ -92,6 +107,8 @@ export class SyncTombstoneRecord {
 }
 
 export class LibrarySnapshot {
+  revision: number = 0;
+  operationId: string = '';
   books: Array<BookRecord> = new Array<BookRecord>();
   bookmarks: Array<BookmarkRecord> = new Array<BookmarkRecord>();
   notes: Array<NoteRecord> = new Array<NoteRecord>();
@@ -172,6 +189,8 @@ export class BackupBookRecord {
 }
 
 export class BackupDocument {
+  kind?: string;
+  schema?: number;
   version: number = 1;
   exportedAt: number = 0;
   books: Array<BackupBookRecord> = new Array<BackupBookRecord>();

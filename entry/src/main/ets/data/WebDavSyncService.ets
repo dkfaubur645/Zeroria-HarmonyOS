@@ -1,3 +1,4 @@
+import { ArchiveGuard } from '../parser/ArchiveGuard';
 import { common } from '@kit.AbilityKit';
 import { http } from '@kit.NetworkKit';
 import { fileIo as fs, hash } from '@kit.CoreFileKit';
@@ -11,9 +12,11 @@ import {
   LibrarySnapshot,
   NoteRecord,
   SyncTombstoneRecord,
+  TextPosition,
   WebDavConfig
 } from '../model/Models';
 import { ErrorText } from './ErrorText';
+import { PrivateStore } from './PrivateStore';
 import { LibraryStore } from './LibraryStore';
 
 const SYNC_ROOT = 'NovelReaderSync/';
@@ -146,7 +149,7 @@ class ArchiveResult {
 
 export type WebDavProgress = (message: string, percent: number) => void;
 
-class WebDavClient {
+export class WebDavClient {
   private config: WebDavConfig;
   private authorization: string;
 
@@ -261,6 +264,8 @@ class WebDavClient {
     const options: http.HttpRequestOptions = {
       customMethod: method,
       expectDataType: http.HttpDataType.ARRAY_BUFFER,
+      maxRedirects: 0,
+      usingCache: false,
       connectTimeout: 20000,
       readTimeout: 30000
     };
@@ -278,6 +283,11 @@ class WebDavClient {
         'Authorization': this.authorization, 'User-Agent': 'NovelReader-WebDAV/3.0',
         'Accept': '*/*', 'Accept-Charset': 'utf-8', 'Content-Type': 'application/octet-stream',
         'Destination': destination, 'Overwrite': 'T'
+      };
+    } else if (ifMatch === '*') {
+      options.header = {
+        'Authorization': this.authorization, 'User-Agent': 'Zeroria-HarmonyOS',
+        'Content-Type': 'application/octet-stream', 'If-None-Match': '*'
       };
     } else if (ifMatch.length > 0) {
       options.header = {
@@ -305,7 +315,7 @@ class WebDavClient {
       }
       return output;
     } catch (error) {
-      throw new Error(`WebDAV 网络请求失败：${ErrorText.from(error as BusinessError)}`);
+      throw new Error('WebDAV 网络请求失败，请检查网络、地址和证书');
     } finally {
       request.destroy();
     }
@@ -333,19 +343,41 @@ export class WebDavSyncService {
   }
 
   loadConfig(): WebDavConfig {
-    try {
-      const json = fs.readTextSync(this.configPath());
-      return JSON.parse(json) as WebDavConfig;
-    } catch (error) {
-      return new WebDavConfig();
-    }
+    const value = PrivateStore.get('dav');
+    if (value) return JSON.parse(value) as WebDavConfig;
+    const path = this.configPath();
+    if (!fs.accessSync(path)) return new WebDavConfig();
+    const config = JSON.parse(fs.readTextSync(path)) as WebDavConfig;
+    if (typeof config.url !== 'string' || typeof config.password !== 'string' ||
+      typeof config.username !== 'string') throw new Error('原配置异常，已保留原文件');
+    this.saveConfig(config);
+    return config;
   }
 
   saveConfig(config: WebDavConfig): void {
     config.url = config.url.trim();
     config.username = config.username.trim();
     config.enabled = config.url.length > 0;
-    this.writeText(this.configPath(), JSON.stringify(config));
+    PrivateStore.put('dav', JSON.stringify(config));
+    const path = this.configPath();
+    if (fs.accessSync(path)) fs.unlinkSync(path);
+  }
+
+  async preview(config: WebDavConfig): Promise<string> {
+    this.validateConfig(config);
+    const bytes = await new WebDavClient(config).get(MANIFEST_PATH);
+    const local = LibraryStore.load(this.context);
+    if (!bytes) return '远端还没有旧版书架，将上传本机可同步的书籍。';
+    const remote = JSON.parse(util.TextDecoder.create('utf-8').decodeToString(bytes)) as SyncManifest;
+    if (remote.schema !== 1 || !Array.isArray(remote.books)) throw new Error('云端清单格式不受支持');
+    this.normalizeManifest(remote);
+    const add = remote.books.filter((x: SyncBook): boolean =>
+      !local.books.some((b: BookRecord): boolean => b.syncId === x.syncId)).length;
+    const removes = remote.tombstones.filter((x: SyncTombstone): boolean =>
+      x.type === 'book' && local.books.some((b: BookRecord): boolean => b.syncId === x.syncId &&
+        b.syncUpdatedAt <= x.deletedAt)).length;
+    return '本机 ' + local.books.length + ' 本，云端 ' + remote.books.length + ' 本。预计新增 ' + add +
+      ' 本，移至恢复区 ' + removes + ' 本。将双向同步旧版资料、时长和设置，自动保留本机恢复点。';
   }
 
   async test(config: WebDavConfig): Promise<void> {
@@ -372,19 +404,23 @@ export class WebDavSyncService {
       }
       this.normalizeManifest(remote);
     }
+    if (remoteBytes && !etag) throw new Error('服务器未提供版本标识，为避免覆盖已停止同步');
+    if (remoteBytes && !remoteBytes.length) throw new Error('云端清单为空，已停止同步');
     let snapshot = LibraryStore.load(this.context);
+    const checkpoint = LibraryStore.checkpoint(this.context, 'sync', snapshot.revision);
     this.prepareLocal(snapshot, remote.updatedAt === 0);
     this.progress(progress, '合并服务器数据', 18);
     await this.mergeRemote(snapshot, remote, client, progress);
     this.progress(progress, '准备并上传书籍', 52);
     const manifest = await this.buildManifest(snapshot, remote, client, progress);
-    LibraryStore.save(this.context, snapshot);
+    if (snapshot.revision !== LibraryStore.load(this.context).revision) throw new Error('同步期间书库发生变化，请重试');
     const output = new util.TextEncoder().encodeInto(JSON.stringify(manifest));
     if (remoteBytes !== undefined) {
       await client.putAtomic(`${SYNC_ROOT}history/previous-manifest.json`, remoteBytes);
     }
     this.progress(progress, '发布同步清单', 92);
-    await client.putAtomic(MANIFEST_PATH, output, etag);
+    await client.putAtomic(MANIFEST_PATH, output, etag || '*');
+    LibraryStore.commit(this.context, snapshot, 'sync', checkpoint);
     config.lastSyncAt = Date.now();
     config.lastStatus = '同步完成';
     config.enabled = true;
@@ -416,14 +452,17 @@ export class WebDavSyncService {
         snapshot.avatarPath = '';
         snapshot.avatarHash = '';
         snapshot.avatarUpdatedAt = manifest.profile.avatarUpdatedAt;
-        LibraryStore.deleteRecursively(`${this.context.filesDir}/avatars`);
       } else if (remoteHash !== snapshot.avatarHash || snapshot.avatarPath.length === 0 || !fs.accessSync(snapshot.avatarPath)) {
+        if (!/^[0-9a-f]{64}$/i.test(remoteHash)) throw new Error('头像摘要无效');
         const avatarBytes = await client.get(`${SYNC_ROOT}avatars/${remoteHash}`);
         if (avatarBytes !== undefined && avatarBytes.length > 0) {
           const avatarDir = `${this.context.filesDir}/avatars`;
           LibraryStore.ensureDirectory(avatarDir);
-          const localAvatar = `${avatarDir}/avatar_${remoteHash.substring(0, 12)}.img`;
+          const localAvatar = `${avatarDir}/avatar_${remoteHash.substring(0, 12) + WebDavSyncService.uuid()}.img`;
           this.writeBytes(localAvatar, avatarBytes);
+          if ((await hash.hash(localAvatar, 'sha256')).toLowerCase() !== remoteHash.toLowerCase()) {
+            throw new Error('头像校验失败');
+          }
           snapshot.avatarPath = localAvatar;
           snapshot.avatarHash = remoteHash;
           snapshot.avatarUpdatedAt = manifest.profile.avatarUpdatedAt;
@@ -437,10 +476,6 @@ export class WebDavSyncService {
       }
       let local = snapshot.books.find((book: BookRecord): boolean => book.syncId === remote.syncId);
       if (local === undefined) {
-        local = snapshot.books.find((book: BookRecord): boolean => book.title.trim() === remote.title.trim() &&
-          book.author.trim() === remote.author.trim());
-      }
-      if (local === undefined) {
         this.progress(progress, `恢复书籍 ${remote.title}`, 20 + Math.min(28, index * 28 / Math.max(1, manifest.books.length)));
         local = await this.restoreRemoteBook(remote, client);
         snapshot.books.push(local);
@@ -451,11 +486,6 @@ export class WebDavSyncService {
         if (remote.contentHash.length > 0 && previousContentHash !== remote.contentHash) {
           await this.replaceBookPayload(local, remote, client);
         }
-      } else if (local.syncId !== remote.syncId) {
-        // Same-title books created independently on Android and HarmonyOS become one shared entity.
-        local.syncId = remote.syncId;
-        local.syncUpdatedAt = Math.max(local.updatedAt, Date.now());
-        local.syncContentHash = '';
       }
     }
     this.mergeRemoteBookmarks(snapshot, manifest.bookmarks);
@@ -593,6 +623,7 @@ export class WebDavSyncService {
   }
 
   private async replaceBookPayload(book: BookRecord, remote: SyncBook, client: WebDavClient): Promise<void> {
+    if (!/^[a-f0-9]{64}$/i.test(remote.contentHash)) throw new Error('云端正文摘要无效');
     const bytes = await client.get(`${SYNC_ROOT}objects/${remote.contentHash}.zip`);
     if (bytes === undefined) {
       throw new Error(`服务器缺少书籍文件：${remote.title}`);
@@ -607,6 +638,7 @@ export class WebDavSyncService {
     const output = `${this.context.cacheDir}/restore-${WebDavSyncService.uuid()}`;
     LibraryStore.ensureDirectory(output);
     const options: zlib.Options = {};
+    ArchiveGuard.check(zipPath);
     await zlib.decompressFile(zipPath, output, options);
     const metaPath = this.findFile(output, 'book.json');
     if (metaPath.length === 0) {
@@ -614,28 +646,39 @@ export class WebDavSyncService {
     }
     const meta = JSON.parse(fs.readTextSync(metaPath)) as ArchiveMeta;
     const archiveRoot = metaPath.substring(0, metaPath.length - 'book.json'.length);
+    if (!Array.isArray(meta.chapters) || meta.chapters.length !== remote.totalChapters ||
+      meta.chapters.length > 50000) throw new Error('云端目录和章节数不符');
+    const generation = LibraryStore.generation(this.context, book.id);
     const chapters = new Array<ChapterRecord>();
+    const names = new Set<string>();
     meta.chapters.sort((left: ArchiveChapterMeta, right: ArchiveChapterMeta): number => left.index - right.index)
       .forEach((item: ArchiveChapterMeta): void => {
+        if (item.index !== chapters.length || names.has(item.path) || typeof item.title !== 'string') {
+          throw new Error('云端章节重复或缺失');
+        }
+        names.add(item.path);
         if(!item.path || item.path.includes('..') || !item.path.startsWith('payload/'))throw new Error('章节路径无效')
         const path = `${archiveRoot}${item.path}`;
         if (!fs.accessSync(path)) {
           throw new Error('同步书籍包章节缺失');
         }
-        chapters.push(new ChapterRecord(item.title, fs.readTextSync(path)));
+        const text = fs.readTextSync(path);
+        if (!text.trim() || text.startsWith('image:')) throw new Error('章节为空或包含外部文件引用');
+        chapters.push(new ChapterRecord(item.title, text));
       });
     if(!chapters.length)throw new Error('云端书籍缺少正文，已保留原书')
     if(meta.original && /^payload\/original\/[^/]+$/.test(meta.original) && !meta.original.includes('..') && fs.accessSync(archiveRoot+meta.original)){
-      const original=LibraryStore.bookDirectory(this.context,book.id)+'/original.'+(remote.fileType==='epub'?'epub':'txt')
+      const original=generation+'/original.'+(remote.fileType==='epub'?'epub':'txt')
       fs.copyFileSync(archiveRoot+meta.original,original)
       book.originalFilePath=original
     }
     if(meta.cover && /^payload\/cover\/[^/]+$/.test(meta.cover) && !meta.cover.includes('..') &&
       fs.accessSync(archiveRoot+meta.cover) && fs.statSync(archiveRoot+meta.cover).size<12582912){
-      const cover=LibraryStore.bookDirectory(this.context,book.id)+'/cover.jpg'
+      const cover=generation+'/cover.jpg'
       fs.copyFileSync(archiveRoot+meta.cover,cover)
       book.coverPath=cover
     }
+    book.chapterFilePath = generation + '/chapters.json';
     LibraryStore.saveChapters(book.chapterFilePath, chapters);
     book.totalChapters = chapters.length;
     book.syncContentHash = remote.contentHash;
@@ -692,7 +735,7 @@ export class WebDavSyncService {
         const removedBooks = snapshot.books.filter((book: BookRecord): boolean => book.syncId === item.syncId &&
           book.syncUpdatedAt <= item.deletedAt);
         const removedIds = removedBooks.map((book: BookRecord): string => book.id);
-        removedBooks.forEach((book: BookRecord): void => LibraryStore.deleteBookFiles(this.context, book.id));
+        // Files remain reachable from the recovery index until explicit cleanup.
         snapshot.books = snapshot.books.filter((book: BookRecord): boolean => book.syncId !== item.syncId ||
           book.syncUpdatedAt > item.deletedAt);
         snapshot.bookmarks = snapshot.bookmarks.filter((bookmark: BookmarkRecord): boolean =>
@@ -859,6 +902,8 @@ export class WebDavSyncService {
     local.description = remote.description;
     local.totalChapters = remote.totalChapters;
     local.currentChapterIndex = remote.currentChapterIndex;
+    local.position = new TextPosition();
+    local.position.offset = Math.max(0, remote.currentPageStartOffset ?? 0);
     local.scrollOffset = remote.scrollY;
     local.currentPageIndex = remote.currentPageIndex;
     local.pinnedAt = remote.pinnedAt;
@@ -883,7 +928,7 @@ export class WebDavSyncService {
     item.currentChapterIndex = book.currentChapterIndex;
     item.scrollY = Math.floor(book.scrollOffset);
     item.currentPageIndex = book.currentPageIndex;
-    item.currentPageStartOffset = 0;
+    item.currentPageStartOffset = book.position?.offset ?? 0;
     item.pinnedAt = book.pinnedAt;
     item.finishedAt = book.finishedAt;
     item.createdAt = book.createdAt;

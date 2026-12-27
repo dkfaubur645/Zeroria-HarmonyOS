@@ -1,0 +1,129 @@
+import { DataCodec } from '../data/DataCodec';
+import { TextAnchors } from '../data/TextAnchors';
+import { CloudLedger, CloudEvent } from '../data/CloudLedger';
+import { PrivateStore } from '../data/PrivateStore';
+import { common, Want } from '@kit.AbilityKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { http } from '@kit.NetworkKit';
+import { image } from '@kit.ImageKit';
+import { BookRecord, BookmarkRecord, NoteRecord, ChapterRecord, LibrarySnapshot, SyncTombstoneRecord } from '../model/Models';
+import { LibraryStore } from '../data/LibraryStore';
+
+export class Regression {
+  static report(name: string, detail: string): void {
+    hilog.info(0x0000, 'ZParity', '%{public}s', name + ' ' + detail);
+  }
+
+  static start(ctx: common.UIAbilityContext, want: Want): void {
+    for (const d of [ctx.filesDir + '/qa_parity', ctx.cacheDir + '/qa_parity']) {
+      if (!fs.accessSync(d)) fs.mkdirSync(d, true);
+    }
+    if (!LibraryStore.bookDirectory(ctx,'qa-1').startsWith(ctx.filesDir + '/qa_parity/')) throw new Error('Isolation');
+    if (want.parameters?.parity === 'seed') Regression.seed(ctx);
+    if (want.parameters?.parity === 'probe') Regression.probe();
+    if (want.parameters?.parity === 'check') Regression.check(ctx);
+  }
+
+  static async check(ctx: common.UIAbilityContext): Promise<void> {
+    const s = LibraryStore.load(ctx);
+    try {
+      const raw = (name: string): Uint8Array => ctx.resourceManager.getRawFileContentSync(name);
+      const signed = DataCodec.verifyIndex(DataCodec.text(raw('catalog/public.pem')),
+        DataCodec.text(raw('catalog/source_versions.sig')), raw('catalog/source_versions.json'));
+      const events = JSON.parse(DataCodec.text(raw('qa-cloud.json'))) as CloudEvent[];
+      const book = CloudLedger.replay(events.reverse()).books.get(events[1].target);
+      const p = book?.data.progress;
+      const text = new ChapterRecord('第一章', '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz');
+      const offset = p?.textAnchor ? TextAnchors.resolve(events[1].target, 0, text, p.currentPageStartOffset, p.textAnchor) : -1;
+      PrivateStore.put('test-only','synthetic');
+      const secured = PrivateStore.get('test-only') === 'synthetic';
+      PrivateStore.remove('test-only');
+      Regression.report('protocol', 'signature=' + signed + ' position=' + offset + '/' + p?.textAnchor?.offset +
+        ' vault=' + secured);
+    } catch (e) { Regression.report('protocol', 'failed ' + String(e.code)); }
+    Regression.report('QA', 'books=' + s.books.length + ' notes=' + s.notes.length + ' bookmarks=' +
+      s.bookmarks.length + ' tombstones=' + s.syncTombstones.length);
+  }
+
+  static seed(ctx: common.UIAbilityContext): void {
+    if (LibraryStore.load(ctx).books.length > 0) return;
+    const s = new LibrarySnapshot();
+    for (let i = 1; i <= 5; i++) {
+      const b = new BookRecord();
+      b.id = 'qa-' + i;
+      b.title = ['同名样本','同名样本','续传样本','漫画样本','缺原件样本'][i - 1];
+      b.author = '本地回归';
+      b.fileType = i === 4 ? 'EPUB' : 'TXT';
+      b.syncId = i === 1 ? '9f4ca653-a011-4c70-a2f0-c4566d30af24' : '';
+      const root = LibraryStore.bookDirectory(ctx, b.id);
+      b.chapterFilePath = root + '/chapters.json';
+      b.originalFilePath = root + '/source.txt';
+      const text = ('第' + i + '本。第一段。\n重复行🌙\n再读这一段。\n').repeat(60);
+      LibraryStore.saveChapters(b.chapterFilePath, [new ChapterRecord('开篇',text),new ChapterRecord('下一章',text+'终')]);
+      b.totalChapters = 2;
+      b.currentChapterIndex = 1;
+      b.currentPageIndex = 2;
+      b.availableChapters = 2;
+      if (i === 3) {
+        b.downloadKey = 'sample/unfinished';
+        b.downloadComplete = false;
+        b.downloadRevision = 1;
+      }
+      if (i !== 5) LibraryStore.writeAtomic(b.originalFilePath, text);
+      s.books.push(b);
+    }
+    const note = new NoteRecord();
+    note.id = 'qa-n'; note.bookId = s.books[0].id; note.noteText = '必须保留'; note.selectedText = '第一段';
+    s.notes.push(note);
+    const mark = new BookmarkRecord();
+    mark.id = 'qa-b'; mark.bookId = s.books[1].id; mark.chapterIndex = 1;
+    s.bookmarks.push(mark);
+    const removed = new SyncTombstoneRecord();
+    removed.type = 'book'; removed.syncId = 'qa-old-removed'; removed.deletedAt = Date.now();
+    s.syncTombstones.push(removed);
+    LibraryStore.save(ctx, s);
+    Regression.check(ctx);
+  }
+
+  static async get(name: string, url: string, marker: string, post: string = ''): Promise<void> {
+    const client = http.createHttp();
+    try {
+      const img = marker === 'image';
+      const options: http.HttpRequestOptions = {
+        connectTimeout: 10000, readTimeout: 13000, usingCache: false,
+        expectDataType: img ? http.HttpDataType.ARRAY_BUFFER : http.HttpDataType.STRING,
+        header: { 'User-Agent': 'Zeroria-HarmonyOS/1.3 (https://github.com/wjnocal/Zeroria-HarmonyOS)',
+          'Content-Type': 'application/json', 'Referer': name === 'pixiv' ? 'https://www.pixiv.net/' : '' },
+        method: post ? http.RequestMethod.POST : http.RequestMethod.GET
+      };
+      if (post) options.extraData = post;
+      const r = await client.request(url, options);
+      let valid = false;
+      if (r.responseCode === 200 && img) {
+        const src = image.createImageSource(r.result as ArrayBuffer);
+        const pixels = await src.createPixelMap();
+        valid = (await pixels.getImageInfo()).size.height > 0;
+        await pixels.release();
+        await src.release();
+      } else if (r.responseCode === 200) valid = (r.result as string).includes(marker);
+      Regression.report(name, String(r.responseCode) + (valid ? ' validated' : ' invalid'));
+    } catch (e) {
+      Regression.report(name, 'error ' + String(e.code));
+    } finally { client.destroy(); }
+  }
+
+  static async probe(): Promise<void> {
+    await Promise.all([
+      Regression.get('mangadex','https://api.mangadex.org/manga?limit=3&contentRating%5B%5D=safe','"attributes"'),
+      Regression.get('xkcd','https://xkcd.com/1/info.0.json','barrel_cropped'),
+      Regression.get('image','https://imgs.xkcd.com/comics/barrel_cropped_(1).jpg','image'),
+      Regression.get('pixiv','https://www.pixiv.net/ajax/search/manga/%E7%8C%AB?word=%E7%8C%AB&mode=safe&s_mode=s_tag&type=manga&p=1&lang=zh','"illustType"'),
+      Regression.get('bangumi','https://api.bgm.tv/v0/search/subjects?limit=3','"name_cn"','{"keyword":"葬送的芙莉莲","filter":{"type":[1],"nsfw":false}}'),
+      Regression.get('sources','https://raw.githubusercontent.com/wjnocal/Zeroria-Sources/main/index.json','"novels"'),
+      Regression.get('github','https://api.github.com/repos/wjnocal/Zeroria-HarmonyOS/releases/latest','"tag_name"'),
+      Regression.get('fanqie','https://fanqienovel.com/api/reader/directory/detail?bookId=7077516958534470656','"allItemIds"')
+    ]);
+    Regression.report('probe', 'done');
+  }
+}

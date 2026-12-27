@@ -1,3 +1,4 @@
+import { ArchiveGuard } from './ArchiveGuard';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { zlib } from '@kit.BasicServicesKit';
 import { ChapterRecord, ParsedBook } from '../model/Models';
@@ -23,6 +24,7 @@ export class EpubParser {
     mediaDir: string = ''): Promise<ParsedBook> {
     LibraryStore.deleteRecursively(extractDir);
     LibraryStore.ensureDirectory(extractDir);
+    ArchiveGuard.check(epubPath);
     await zlib.decompressFile(epubPath, extractDir);
 
     try {

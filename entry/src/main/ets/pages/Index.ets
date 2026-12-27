@@ -35,7 +35,7 @@ import {
   ReaderSettings
 } from '../model/Models';
 import { BookImporter } from '../parser/BookImporter';
-import { BackupService } from '../data/BackupService';
+import { BackupPreview, BackupService } from '../data/BackupService';
 import { OnlineBookService } from '../data/OnlineBookService';
 import { OnlineDownloadManager } from '../data/OnlineDownloadManager';
 import { OnlineDownloadState } from '../data/OnlineDownloadState';
@@ -458,7 +458,7 @@ struct Index {
     this.moreMenuProgress = 0;
     this.utilityPage = page;
     if (page === 'webdav') {
-      this.loadWebDavConfig();
+      try { this.loadWebDavConfig(); } catch (error) { this.webDavStatus = ErrorText.from(error as BusinessError); }
     }
     this.utilityProgress = 0;
     animateTo({ duration: 260, curve: Curve.Friction }, () => this.utilityProgress = 1);
@@ -615,7 +615,7 @@ struct Index {
     }
   }
 
-  private async syncWebDav(): Promise<void> {
+  private async syncWebDav(confirmed: boolean = false): Promise<void> {
     if (this.webDavBusy) {
       return;
     }
@@ -624,6 +624,15 @@ struct Index {
     try {
       const service = new WebDavSyncService(this.context());
       const config = this.webDavConfig();
+      if (!confirmed) {
+        const summary = await service.preview(config);
+        this.webDavStatus = '等待确认';
+        AlertDialog.show({ title: '旧版全量同步', message: summary,
+          primaryButton: { value: '取消', action: (): void => { this.webDavStatus = '已取消'; } },
+          secondaryButton: { value: '继续同步', action: (): void => { this.syncWebDav(true); } }
+        });
+        return;
+      }
       service.saveConfig(config);
       this.snapshot = await service.sync(config, (message: string, percent: number): void => {
         this.webDavStatus = message;
@@ -1148,13 +1157,33 @@ struct Index {
     });
   }
 
+  private duplicateChoice(title: string, count: number): Promise<string> {
+    return new Promise<string>((resolve: (action: string) => void): void => {
+      const copy = (): void => resolve('copy');
+      const skip = (): void => resolve('skip');
+      if (count > 1) {
+        AlertDialog.show({ title: '发现多本同名书', message: '《' + title + '》有多个同名版本，无法自动判定。',
+          primaryButton: { value: '跳过', action: skip }, secondaryButton: { value: '另存一本', action: copy }, cancel: skip });
+        return;
+      }
+      AlertDialog.show({
+        title: '发现同名书',
+        message: '《' + title + '》与书架上的一本书同名同作者。替换前将自动保留恢复点。',
+        cancel: skip,
+        buttons: [{ value: '跳过', action: skip }, { value: '保留两本', action: copy },
+          { value: '替换原书', action: (): void => resolve('replace') }]
+      });
+    });
+  }
+
   private async importBooks(): Promise<void> {
     if (this.importing) {
       return;
     }
     this.importing = true;
     try {
-      const result: ImportResult = await BookImporter.selectAndImport(this.context());
+      const result: ImportResult = await BookImporter.selectAndImport(this.context(),
+        (title: string, count: number): Promise<string> => this.duplicateChoice(title, count));
       this.reloadLibrary();
       if (result.books.length > 0) {
         promptAction.showToast({ message: `已导入 ${result.books.length} 本书` });
@@ -2094,15 +2123,67 @@ struct Index {
 
   private async restoreBackup(): Promise<void> {
     try {
-      const count = await BackupService.importBackup(this.context());
-      this.reloadLibrary();
-      promptAction.showToast({ message: `已恢复 ${count} 本书` });
+      const plan = await BackupService.preview(this.context());
+      AlertDialog.show({
+        title: '恢复前确认',
+        message: plan.summary() + ' 恢复前会保留当前书库。仅能替换标识一致的书籍。',
+        buttons: [
+          { value: '跳过冲突', action: (): void => this.confirmRestore(plan, 'skip') },
+          { value: '保留两本', action: (): void => this.confirmRestore(plan, 'copy') },
+          { value: '指定替换', action: (): void => this.confirmRestore(plan, 'replace') }
+        ]
+      });
     } catch (error) {
       const message = ErrorText.from(error as BusinessError);
       if (message.indexOf('cancel') < 0 && message.indexOf('Cancel') < 0) {
         promptAction.showToast({ message: `恢复失败：${message}` });
       }
     }
+  }
+
+  private confirmRestore(plan: BackupPreview, mode: string): void {
+    const apply = (settings: boolean): void => {
+      try {
+        const count = BackupService.restore(this.context(), plan, mode, settings);
+        this.reloadLibrary();
+        promptAction.showToast({ message: '已恢复 ' + count + ' 本书' });
+      } catch (error) { promptAction.showToast({ message: ErrorText.from(error as BusinessError) }); }
+    };
+    AlertDialog.show({
+      title: mode === 'replace' ? '确认替换匹配的书籍' : '选择恢复范围',
+      message: '是否同时恢复备份中的排版、昵称和阅读时长？选择同时恢复会覆盖本机对应设置与统计。',
+      buttons: [{ value: '取消', action: (): void => {} },
+        { value: '仅书籍及批注', action: (): void => apply(false) },
+        { value: '同时恢复', action: (): void => apply(true) }]
+    });
+  }
+
+  private recovery(): void {
+    const names = LibraryStore.history(this.context());
+    if (!names.length) {
+      promptAction.showToast({ message: '尚无恢复点' });
+      return;
+    }
+    TextPickerDialog.show({
+      range: names.map((n: string): string => new Date(Number(n.split('-')[0])).toLocaleString() + ' · ' +
+        (n.includes('-sync-') ? '同步前' : n.includes('-remove-') ? '删除前' : n.includes('-undo-') ? '撤销前' : '变更前')),
+      selected: 0,
+      onAccept: (v: TextPickerResult): void => {
+        const name = names[v.index as number];
+        AlertDialog.show({
+          title: '恢复到此时的本机书库？',
+          message: '会先保留当前状态。不会修改云端，请核对书库后再手动同步。',
+          primaryButton: { value: '取消', action: (): void => {} },
+          secondaryButton: { value: '恢复', action: (): void => {
+            try {
+              if (OnlineDownloadManager.shared().isRunning()) throw new Error('请先暂停下载');
+              LibraryStore.recover(this.context(), name);
+              this.reloadLibrary();
+            } catch (error) { promptAction.showToast({ message: ErrorText.from(error as BusinessError) }); }
+          } }
+        });
+      }
+    });
   }
 
   private updateScrollOffset(): void {
@@ -2245,7 +2326,7 @@ struct Index {
   private removeBook(book: BookRecord): void {
     AlertDialog.show({
       title: '移除书籍',
-      message: `确定从书架移除《${book.title}》吗？本地阅读进度和笔记也会删除。`,
+      message: `确定从书架移除《${book.title}》吗？进度和笔记将随书移入本机恢复区。`,
       primaryButton: {
         value: '取消',
         action: () => {
@@ -2255,13 +2336,17 @@ struct Index {
         value: '删除',
         fontColor: $r('app.color.ui_text_error'),
         action: () => {
+          try {
           this.recordSyncDeletion('book', book.syncId);
           this.snapshot.books = this.snapshot.books.filter((item: BookRecord) => item.id !== book.id);
           this.snapshot.bookmarks = this.snapshot.bookmarks.filter((item: BookmarkRecord) => item.bookId !== book.id);
           this.snapshot.notes = this.snapshot.notes.filter((item: NoteRecord) => item.bookId !== book.id);
-          LibraryStore.deleteBookFiles(this.context(), book.id);
-          LibraryStore.save(this.context(), this.snapshot);
+          LibraryStore.commit(this.context(), this.snapshot, 'remove');
           this.books = this.sortedBooks(this.snapshot.books);
+          } catch (error) {
+            this.reloadLibrary();
+            promptAction.showToast({ message: ErrorText.from(error as BusinessError) });
+          }
         }
       }
     });
@@ -2978,6 +3063,7 @@ struct Index {
         this.HomeAction('恢复数据', '从 Zeroria JSON 备份恢复', () => {
           this.restoreBackup();
         })
+        this.HomeAction('本机恢复点', '找回已移除的书，或撤销最近的恢复和同步', () => this.recovery())
         this.HomeAction('开源说明', 'AGPL-3.0-only 许可、品牌素材规则与第三方声明', () => this.openUtility('licenses'))
       }
       .width('100%')
