@@ -43,7 +43,7 @@ export class Fanqie {
     query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL)
     try {
       const bytes = asset.querySync(query)[0].get(asset.Tag.SECRET) as Uint8Array
-      return JSON.parse(util.TextDecoder.create('utf-8').decodeWithStream(bytes)) as FanqieConfig
+      return JSON.parse(util.TextDecoder.create('utf-8').decodeToString(bytes)) as FanqieConfig
     } catch (_) {
       return new FanqieConfig()
     }

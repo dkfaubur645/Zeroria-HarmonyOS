@@ -1,5 +1,4 @@
 import { common } from '@kit.AbilityKit';
-import { promptAction } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { FanqieWeb } from '../data/FanqieWeb';
 
@@ -62,11 +61,11 @@ export struct BrowserPane {
     await FanqieWeb.flushCookies();
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     if (!FanqieWeb.hasSessionCookie()) {
-      promptAction.showToast({ message: '未检测到番茄登录状态，请先在网页右上角完成登录' });
+      this.getUIContext().getPromptAction().showToast({ message: '未检测到番茄登录状态，请先在网页右上角完成登录' });
       return;
     }
     FanqieWeb.setEnabled(context, true);
-    promptAction.showToast({ message: '已启用番茄网页登录，全局生效' });
+    this.getUIContext().getPromptAction().showToast({ message: '已启用番茄网页登录，全局生效' });
     this.onExit();
   }
 
@@ -117,14 +116,14 @@ export struct BrowserPane {
   private openExternal(url: string): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     context.startAbility({ action: 'ohos.want.action.viewData', uri: url }).catch((): void => {
-      promptAction.showToast({ message: '无法打开这个链接' });
+      this.getUIContext().getPromptAction().showToast({ message: '无法打开这个链接' });
     });
   }
 
   private openOnlineReader(): void {
     if (!this.currentUrl.toLowerCase().startsWith('http://') &&
       !this.currentUrl.toLowerCase().startsWith('https://')) {
-      promptAction.showToast({ message: '当前页面不能进入在线阅读' });
+      this.getUIContext().getPromptAction().showToast({ message: '当前页面不能进入在线阅读' });
       return;
     }
     this.getUIContext().getRouter().pushUrl({

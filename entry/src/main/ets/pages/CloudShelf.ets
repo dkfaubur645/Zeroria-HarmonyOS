@@ -634,14 +634,18 @@ struct CloudShelf {
       this.heading()
       Scroll(this.scroller) {
         Column({space:10}) {
-          this.status()
-          if (['cloud','local','assign','legacy','trash','conflict'].includes(this.page)) {
-            this.books()
-          } else if (this.page === 'detail' && this.current()) {
-            this.details(this.current()!)
-          } else if ((this.page === 'fields' || this.page === 'device') && this.device()) {
-            this.settings(this.device()!)
-          } else { this.management() }
+          // Builder arguments are captured by value. Rebuild the snapshot-bound rows
+          // after refresh, keeping the scroller and search state outside this subtree.
+          ForEach([this.generation], (revision: number) => {
+            this.status()
+            if (['cloud','local','assign','legacy','trash','conflict'].includes(this.page)) {
+              this.books()
+            } else if (this.page === 'detail' && this.current()) {
+              this.details(this.current()!)
+            } else if ((this.page === 'fields' || this.page === 'device') && this.device()) {
+              this.settings(this.device()!)
+            } else { this.management() }
+          }, (revision: number): string => revision.toString())
         }.width('100%').padding({top:6,bottom:36,left:16,right:16})
       }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off)
       this.selection()

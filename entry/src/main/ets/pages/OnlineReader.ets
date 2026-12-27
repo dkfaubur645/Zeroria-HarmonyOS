@@ -97,7 +97,7 @@ struct OnlineReader {
       return;
     }
     this.controlsVisible = visible;
-    animateTo({ duration: visible ? 220 : 160, curve: visible ? Curve.EaseOut : Curve.EaseIn }, (): void => {
+    this.getUIContext().animateTo({ duration: visible ? 220 : 160, curve: visible ? Curve.EaseOut : Curve.EaseIn }, (): void => {
       this.controlsProgress = visible ? 1 : 0;
     });
   }
@@ -774,7 +774,11 @@ struct OnlineReader {
         .domStorageAccess(true)
         .databaseAccess(true)
         .mixedMode(MixedMode.Compatible)
-        .userAgent('Mozilla/5.0 (Linux; HarmonyOS; Mobile) AppleWebKit/537.36 Chrome/114.0 Mobile Safari/537.36 NovelReader/OnlineReader')
+        .onControllerAttached((): void => {
+          try {
+            this.controller.setCustomUserAgent('Mozilla/5.0 (Linux; HarmonyOS; Mobile) AppleWebKit/537.36 Chrome/114.0 Mobile Safari/537.36 NovelReader/OnlineReader');
+          } catch (_) { /* Use the system agent if the web component is being detached. */ }
+        })
         .onPageBegin((event: OnPageBeginEvent): void => {
           this.currentUrl = event.url;
           this.loading = true;

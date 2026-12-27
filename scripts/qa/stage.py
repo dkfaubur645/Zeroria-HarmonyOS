@@ -31,6 +31,20 @@ for f in ets.rglob('*.ets'):
     t = t.replace("return webview.WebCookieManager.fetchCookieSync(url, false);","return '';")
     t = t.replace("'novelreader.fanqie.v1'", "'qa.novelreader.fanqie.v1'")
     t = t.replace("return 'zeroria.secure.", "return 'qa.zeroria.secure.")
+    if f.name == 'PrivateStore.ets':
+        assert "return 'qa.zeroria.secure.'" in t
+        t=t.replace('export class PrivateStore {', '''export class PrivateStore {
+  static qaOnly(): boolean { return PrivateStore.alias('probe') === 'qa.zeroria.secure.probe'; }''')
+    if f.name == 'Fanqie.ets':
+        assert "'qa.novelreader.fanqie.v1'" in t
+        t=t.replace('export class Fanqie {', '''export class Fanqie {
+  static qaOnly(): boolean {
+    const name = Fanqie.key().get(asset.Tag.ALIAS) as Uint8Array;
+    return util.TextDecoder.create('utf-8').decodeToString(name) === 'qa.novelreader.fanqie.v1';
+  }''')
+    for line in t.splitlines():
+        if re.search(r'\.(?:filesDir|cacheDir)\b',line) and '/qa_parity' not in line: sys.exit('unscoped path in ' + f.name)
+        if 'getPreferencesSync(' in line and "'qa_' + " not in line: sys.exit('unscoped preferences in ' + f.name)
     f.write_text(t)
 d = ets/'qa'
 d.mkdir(exist_ok=True)
@@ -52,6 +66,20 @@ src="import { Regression } from '../qa/Regression';\n"+src
 src=src.replace("    this.handleReaderWant(want);", """    Regression.start(this.context, want);
     this.handleReaderWant(want);""")
 src=src.replace("      this.mainWindow = mainWindow;", "      this.mainWindow = mainWindow;\n      mainWindow.setWindowKeepScreenOn(true);")
+src=src.replace('  private mainWindow:', '  private cleaning: boolean = false;\n  private mainWindow:')
+src=src.replace('    Regression.start(this.context, want);', '''    if (want.parameters?.parity === 'cleanup') {
+      this.cleaning = true;
+      Regression.cleanup(this.context).catch((): void => Regression.report('cleanup','incomplete'));
+      return;
+    }
+    Regression.start(this.context, want);''',1)
+for signature in ['onWindowStageCreate(windowStage: window.WindowStage)', 'onForeground()', 'onBackground()',
+                  'onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam)']:
+    start='  '+signature+': void {'
+    assert start in src
+    src=src.replace(start,start+'\n    if (this.cleaning) return;')
+src=src.replace('setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET)',
+                "setColorMode(want.parameters?.parity === 'darkqa' ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK : ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET)")
 a.write_text(src)
 app=json.loads((DEST/'AppScope/app.json5').read_text())
 print('Isolated QA version',app['app']['versionName'])

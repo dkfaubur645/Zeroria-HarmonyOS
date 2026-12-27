@@ -103,7 +103,7 @@ export struct ComicSites {
 
   private disconnect(): void {
     const site = this.selection;
-    AlertDialog.show({ title:'断开本机连接', message:'保留收藏和离线文件。重新连接原书库后可继续使用，服务器内容不受影响。',
+    this.getUIContext().showAlertDialog({ title:'断开本机连接', message:'保留收藏和离线文件。重新连接原书库后可继续使用，服务器内容不受影响。',
       primaryButton:{ value:'取消',action:(): void => {} },
       secondaryButton:{ value:'断开',action:(): void => {
         try {

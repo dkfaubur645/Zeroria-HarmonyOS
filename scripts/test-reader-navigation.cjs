@@ -11,12 +11,12 @@ const handler = source.match(/private handleReaderNavigation\(index: number\): v
 assert.ok(handler);
 const hints = [];
 const handle = vm.runInNewContext(`(function(index) {${handler[1].replace(/error: BusinessError/g, 'error')}\n})`, {
-  promptAction: { openToast: ({ message }) => { hints.push(message); return Promise.resolve(); } },
   console: { warn: () => {} }
 });
 const newReader = () => {
   const actions = [];
   return {
+    getUIContext: () => ({getPromptAction: () => ({openToast: ({ message }) => { hints.push(message); return Promise.resolve(); }})}),
     actions, readerControlsVisible: true, readerNavigationIndex: 0, chapterIndex: 5, readerPageIndex: 3,
     openCatalog: () => actions.push('catalog'),
     toggleBookmark: () => actions.push('bookmark'),

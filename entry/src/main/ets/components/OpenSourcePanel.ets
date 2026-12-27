@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Source attribution and brand notices under section 7(c), (e) are in NOTICE.
 import { common } from '@kit.AbilityKit';
-import { promptAction } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
 import { pasteboard } from '@kit.BasicServicesKit';
 
@@ -22,7 +21,7 @@ export struct OpenSourcePanel {
       this.detailTitle = title;
       this.detailBody = util.TextDecoder.create('utf-8').decodeToString(bytes);
     } catch (_) {
-      promptAction.showToast({ message: '无法读取许可文件，请前往项目仓库查看' });
+      this.getUIContext().getPromptAction().showToast({ message: '无法读取许可文件，请前往项目仓库查看' });
     }
   }
 
@@ -30,9 +29,9 @@ export struct OpenSourcePanel {
     try {
       const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, OpenSourcePanel.PROJECT_URL);
       pasteboard.getSystemPasteboard().setDataSync(data);
-      promptAction.showToast({ message: '已复制项目地址' });
+      this.getUIContext().getPromptAction().showToast({ message: '已复制项目地址' });
     } catch (_) {
-      promptAction.showToast({ message: '复制失败' });
+      this.getUIContext().getPromptAction().showToast({ message: '复制失败' });
     }
   }
 

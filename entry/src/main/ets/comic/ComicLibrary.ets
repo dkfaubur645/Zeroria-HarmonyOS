@@ -177,6 +177,7 @@ export class ComicLibrary {
       const at = issues.findIndex((item: ComicIssue): boolean => item.id === entry.issue);
       if (at < 0) throw new Error('最新的试读章节不在该目录，请先确认译本');
       sub.currentId = entry.issue;
+      if (entry.total > 0) sub.issues[at].pages = entry.total;
       book.currentPageIndex = entry.page;
       book.currentChapterIndex = at;
       book.comicOptions = entry.options;

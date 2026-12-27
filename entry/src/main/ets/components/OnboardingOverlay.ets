@@ -1,3 +1,4 @@
+import { LengthMetrics } from '@kit.ArkUI';
 import { OnboardingManager, OnboardingStepInfo } from '../data/OnboardingManager';
 
 @Component
@@ -8,6 +9,10 @@ export struct OnboardingOverlay {
   onPrev: () => void = () => {};
   onSkip: () => void = () => {};
 
+  private textScroller: Scroller = new Scroller();
+  private measureTimer: number = -1;
+  @State private panelWidth: number = 360;
+  @State private panelHeight: number = 760;
   @State private hasTargetRect: boolean = false;
   @State private targetX: number = 0;
   @State private targetY: number = 0;
@@ -18,20 +23,25 @@ export struct OnboardingOverlay {
     this.measureTarget();
   }
 
+  aboutToDisappear(): void { clearTimeout(this.measureTimer); }
+
   private measureTarget(): void {
+    clearTimeout(this.measureTimer);
     this.hasTargetRect = false;
+    try { this.textScroller.scrollEdge(Edge.Top); } catch (_) {}
     const id = this.step.targetId;
     if (id.length === 0) {
       return;
     }
-    setTimeout((): void => {
+    this.measureTimer = setTimeout((): void => {
+      if (this.step.targetId !== id) return;
       try {
         const rect = this.getUIContext().getComponentUtils().getRectangleById(id);
-        const w = px2vp(rect.size.width);
-        const h = px2vp(rect.size.height);
-        const x = px2vp(rect.windowOffset.x);
-        const y = px2vp(rect.windowOffset.y);
-        if (w > 12 && h > 12 && y >= 0 && y < 1200) {
+        const w = this.getUIContext().px2vp(rect.size.width);
+        const h = this.getUIContext().px2vp(rect.size.height);
+        const x = this.getUIContext().px2vp(rect.windowOffset.x);
+        const y = this.getUIContext().px2vp(rect.windowOffset.y);
+        if (w > 12 && h > 12 && h < this.panelHeight * 0.7 && y >= 0 && y+h < this.panelHeight && x+w > 0 && x < this.panelWidth) {
           this.targetX = Math.max(4, x - 4);
           this.targetY = Math.max(4, y - 4);
           this.targetW = w + 8;
@@ -46,21 +56,22 @@ export struct OnboardingOverlay {
 
   private counterLabel(): string {
     if (this.step.id === 'EMPTY') {
-      return '最后一步';
+      return '阅读提示';
     }
     return `${this.step.indexInSection} / ${this.step.sectionTotal}`;
   }
 
   private isLastStep(): boolean {
-    return this.step.id === 'SETTINGS' || this.step.id === 'EMPTY';
+    return this.step.id === 'SETTINGS' || this.step.id.startsWith('ADD_') && this.step.indexInSection === this.step.sectionTotal;
   }
 
   private canGoBack(): boolean {
-    return this.step.isWelcome && this.step.indexInSection > 1;
+    return (this.step.isWelcome || this.step.id.startsWith('ADD_')) && this.step.indexInSection > 1;
   }
 
   build() {
-    Stack({ alignContent: Alignment.Center }) {
+    Stack({ alignContent: !this.hasTargetRect || this.panelHeight < 460 ? Alignment.Center :
+      this.targetY < this.panelHeight * 0.45 ? Alignment.Bottom : Alignment.Top }) {
       // Scrim absorbs all touch events so highlighted UI is visual-only during the guide.
       Column()
         .width('100%')
@@ -79,7 +90,7 @@ export struct OnboardingOverlay {
           .hitTestBehavior(HitTestMode.None)
       }
 
-      Column({ space: 12 }) {
+      Column({ space: this.panelHeight < 420 ? 6 : 12 }) {
         Row() {
           Text(this.step.section)
             .fontSize(13)
@@ -93,7 +104,7 @@ export struct OnboardingOverlay {
         }
         .width('100%')
 
-        if (this.step.isWelcome) {
+        if (this.step.isWelcome && this.panelHeight > 420) {
           Row({ space: 5 }) {
             ForEach([1, 2, 3, 4, 5, 6], (segment: number) => {
               Blank()
@@ -107,6 +118,8 @@ export struct OnboardingOverlay {
           .margin({ top: 2, bottom: 2 })
         }
 
+        Scroll(this.textScroller) {
+          Column({space:10}) {
         Text(this.step.title)
           .fontSize(this.step.isWelcome ? 24 : 20)
           .fontWeight(FontWeight.Bold)
@@ -115,11 +128,14 @@ export struct OnboardingOverlay {
 
         Text(this.step.body)
           .fontSize(15)
-          .lineHeight(23)
           .fontColor($r('app.color.ui_text_body'))
+          .lineSpacing(LengthMetrics.vp(5))
           .width('100%')
+          }.width('100%').alignItems(HorizontalAlign.Start)
+        }.width('100%').constraintSize({maxHeight:Math.max(62,this.panelHeight - 200)})
+          .scrollBar(BarState.Auto)
 
-        Row({ space: 8 }) {
+        Row({ space: 6 }) {
           Text('跳过')
             .fontSize(14)
             .fontColor($r('app.color.ui_text_muted'))
@@ -151,13 +167,24 @@ export struct OnboardingOverlay {
       }
       .width('88%')
       .constraintSize({ maxWidth: 420 })
-      .padding({ left: 20, right: 20, top: 18, bottom: 16 })
+      .padding({ left: 18, right: 18, top: 16, bottom: 14 })
       .backgroundColor($r('app.color.ui_surface'))
       .borderRadius(22)
       .shadow({ radius: 22, color: '#55000000', offsetY: 8 })
+      .margin({top:this.panelHeight > 460 ? 48 : 8,bottom:this.panelHeight > 460 ? 36 : 8})
+      .transition(TransitionEffect.OPACITY.animation({duration:160,curve:Curve.EaseOut}))
     }
     .width('100%')
     .height('100%')
+    .onAreaChange((_,area: Area): void => {
+      const width = Number(area.width) || 360;
+      const height = Number(area.height) || 760;
+      if (this.panelWidth !== width || this.panelHeight !== height) {
+        this.panelWidth = width;
+        this.panelHeight = height;
+        this.measureTarget();
+      }
+    })
     .zIndex(999)
   }
 }

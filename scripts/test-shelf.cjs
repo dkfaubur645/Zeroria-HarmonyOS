@@ -9,6 +9,15 @@ const {OnlineBookExporter:X}=load('data/OnlineBookExporter');
 const {ArchiveGuard:G}=load('parser/ArchiveGuard');
 const {LocalFiles:F}=load('data/LocalFiles');
 const {TxtParser:T}=load('parser/TxtParser');
+const savedComic=Object.assign(new BookRecord(),{fileType:'cbz',totalChapters:3,currentChapterIndex:2});
+assert.equal(S.comicProgress(savedComic),'第 3 / 3 页');
+savedComic.totalChapters=2;
+savedComic.currentChapterIndex=1;
+savedComic.currentPageIndex=1;
+savedComic.subscription={currentId:'two',issues:[{pages:1},{pages:4}]};
+assert.equal(S.comicProgress(savedComic),'第 2 话 · 2 / 4 页');
+assert.equal(S.countLabel(savedComic),'2 话');
+assert.equal(S.countLabel(Object.assign(new BookRecord(),{fileType:'txt',totalChapters:9})),'9章');
 (async()=>{
  const c=context();
  try {

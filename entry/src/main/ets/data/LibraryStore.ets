@@ -39,8 +39,9 @@ export class LibraryStore {
       .forEach((stored: BookRecord): void => { snapshot.books.push(stored); });
     if (current && current.revision > (snapshot.revision ?? 0) &&
       (current.operationId ?? '') !== (snapshot.operationId ?? '')) throw new Error('书库已更新，请重新打开');
-    if (!current && fs.accessSync(root + '/' + LIBRARY_FILE) &&
-      !LibraryStore.readSnapshot(root + '/' + LIBRARY_FILE + '.bak')) throw new Error('已停止写入损坏的书库');
+    if (!current && (fs.accessSync(root + '/' + LIBRARY_FILE) || fs.accessSync(root + '/' + LIBRARY_FILE + '.bak'))) {
+      throw new Error('已停止写入损坏的书库');
+    }
     snapshot.revision = Math.max(snapshot.revision ?? 0, current?.revision ?? 0) + 1;
     LibraryStore.writeAtomic(root + '/' + LIBRARY_FILE, JSON.stringify(snapshot), true);
   }
@@ -295,6 +296,35 @@ export class LibraryStore {
     next.syncDeviceId = current.syncDeviceId;
     next.revision = current.revision;
     LibraryStore.commit(context, next, 'undo');
+    return next;
+  }
+
+  // For a cold start with two unreadable indexes only. The normal undo path must
+  // checkpoint a readable library. Never turn a transient read error into an overwrite.
+  static rescue(context: common.UIAbilityContext, name: string): LibrarySnapshot {
+    if (!LibraryStore.history(context).includes(name)) throw new Error('该恢复点不存在');
+    const root = LibraryStore.rootDir(context);
+    const next = LibraryStore.readSnapshot(root + '/recovery/' + name);
+    if (!next) throw new Error('该恢复点不可用，请选择其他时间');
+    const live = root + '/' + LIBRARY_FILE;
+    const files = [live,live + '.bak'].filter((path: string): boolean => fs.accessSync(path));
+    if (!files.length || files.some((path: string): boolean => !!LibraryStore.readSnapshot(path))) {
+      throw new Error('书库状态已变化，请先重试读取');
+    }
+    const token = LibraryStore.unique('rescue');
+    const directory = root + '/recovery/' + token;
+    LibraryStore.ensureDirectory(directory);
+    for (const path of files) {
+      const target = directory + '/' + (path === live ? LIBRARY_FILE : LIBRARY_FILE + '.bak');
+      fs.copyFileSync(path,target);
+      if (fs.statSync(path).size !== fs.statSync(target).size || LibraryStore.readSnapshot(target)) {
+        throw new Error('无法确认当前书库状态，请先重试读取');
+      }
+    }
+    next.cloudEpoch = LibraryStore.unique('restore');
+    next.operationId = token;
+    next.revision++;
+    LibraryStore.writeAtomic(live,JSON.stringify(next));
     return next;
   }
 

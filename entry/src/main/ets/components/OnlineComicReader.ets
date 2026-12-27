@@ -9,6 +9,7 @@ export struct OnlineComicReader {
   @Prop @Watch('refreshRows') chapters: ChapterRecord[] = [];
   @Prop title: string = '';
   @Prop source: string = '';
+  @Prop guiding: boolean = false;
   @Prop canNext: boolean = false;
   @Prop canPrev: boolean = false;
   @Link page: number;
@@ -113,7 +114,7 @@ export struct OnlineComicReader {
         chapters:this.chapters,chapterIndex:$page,rtl:this.options.rtl,readMode:this.options.mode,
         rotation:this.options.rotation,keepAwake:this.options.keepAwake,
         gap:this.options.gap,lightLevel:this.options.brightness,quality:this.options.quality,trim:this.options.trim,
-        speed:this.options.speed,volume:this.options.volume,paused:this.readerLayer !== '',resolver:this.resolver,
+        speed:this.options.speed,volume:this.options.volume,paused:this.readerLayer !== '' || this.guiding,resolver:this.resolver,
         onPageChanged:(index: number): void => { this.change(index); this.hint = false; },
         onPageReady:(item: ChapterRecord): void => this.ready(item),
         onToggleControls:(): void => { this.readerLayer = this.readerLayer ? '' : 'bar'; },

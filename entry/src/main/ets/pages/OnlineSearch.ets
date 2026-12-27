@@ -6,7 +6,6 @@ import { PlatformAccountsSheet } from '../components/PlatformAccounts';
 import { BrowserPane } from './Browser';
 import { preferences } from '@kit.ArkData'
 import { common } from '@kit.AbilityKit';
-import { promptAction } from '@kit.ArkUI';
 import { OnlineDownloadManager } from '../data/OnlineDownloadManager';
 import { OnlineBookService, OnlineDownloadCancelToken, CatalogPreview, ChapterReference } from '../data/OnlineBookService';
 import { OnlineSearchGrouper } from '../data/OnlineSearchGrouper';
@@ -150,12 +149,12 @@ export struct OnlineSearch {
     if (this.busy) return;
     const value = this.query.trim();
     if (value.length === 0) {
-      promptAction.showToast({ message: this.mode === 'keyword' ? '请输入书名或作者' : '请输入书籍详情页网址' });
+      this.getUIContext().getPromptAction().showToast({ message: this.mode === 'keyword' ? '请输入书名或作者' : '请输入书籍详情页网址' });
       return;
     }
     this.mode=(/^https?:\/\//i.test(value) || /^[0-9]{10,22}$/.test(value))?'url':'keyword'
     if (this.mode==='keyword' && !this.scopeFanqie && this.selectedSourceIds.length === 0) {
-      promptAction.showToast({ message: '请至少选择一个书源' });
+      this.getUIContext().getPromptAction().showToast({ message: '请至少选择一个书源' });
       return;
     }
     if (this.mode === 'url') {
@@ -163,7 +162,7 @@ export struct OnlineSearch {
         const result = await this.service!.resultForUrl(value, this.sources.filter((s:OnlineSourceInfo)=>s.enabled).map((s:OnlineSourceInfo)=>s.id));
         this.preview(result);
       } catch (error) {
-        promptAction.showToast({message:String(error)});
+        this.getUIContext().getPromptAction().showToast({message:String(error)});
       }
       return;
     }
@@ -356,7 +355,7 @@ export struct OnlineSearch {
             primaryButton: { value: '取消', action: (): void => {} },
             secondaryButton: { value: '清空', action: (): void => {
               try { this.localReading?.clear(); this.recent = []; }
-              catch (_) { promptAction.showToast({message:'未能清空，请稍后重试'}); }
+              catch (_) { this.getUIContext().getPromptAction().showToast({message:'未能清空，请稍后重试'}); }
             }}
           });
         })
@@ -474,11 +473,11 @@ export struct OnlineSearch {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     const started = OnlineDownloadManager.shared().start(context, result, this.format);
     if (!started) {
-      promptAction.showToast({ message: '已有一本书正在下载，请稍候' });
+      this.getUIContext().getPromptAction().showToast({ message: '已有一本书正在下载，请稍候' });
       return;
     }
     this.selectedGroupIndex = -1;
-    promptAction.showToast({ message: '已开始后台下载，可返回书架继续使用应用' });
+    this.getUIContext().getPromptAction().showToast({ message: '已开始后台下载，可返回书架继续使用应用' });
   }
 
   private selectAllSearchable(): void {

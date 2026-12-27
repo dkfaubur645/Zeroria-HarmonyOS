@@ -1,3 +1,6 @@
+import { OnboardingOverlay } from '../components/OnboardingOverlay';
+import { OnboardingStepInfo } from '../data/OnboardingManager';
+import { FeatureGuide } from '../data/FeatureGuide';
 import { common } from '@kit.AbilityKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
@@ -60,6 +63,8 @@ struct ComicHub {
   @State private siteTab: number = 0;
   @State private reading: boolean = false;
   @State private readerLayer: string = '';
+  @State private comicGuide?: OnboardingStepInfo = undefined;
+  private guideChecked: boolean = false;
   @State private pages: ChapterRecord[] = [];
   @State private issue: ComicIssue = new ComicIssue();
   @State private page: number = 0;
@@ -136,7 +141,7 @@ struct ComicHub {
     if (!this.active) this.flushTime();
     else {
       this.refresh();
-      if (this.reading && this.loaded.has(this.page)) this.started = Date.now();
+      if (this.reading && !this.comicGuide && this.loaded.has(this.page)) this.started = Date.now();
     }
   }
 
@@ -186,6 +191,8 @@ struct ComicHub {
     this.busy = false;
     this.flushTime();
     this.readerLayer = '';
+    this.comicGuide = undefined;
+    this.guideChecked = false;
     this.reading = false;
     this.pages = [];
     this.sheets = [];
@@ -194,6 +201,7 @@ struct ComicHub {
 
   private back(): boolean {
     if (this.reading) {
+      if (this.comicGuide) { this.finishGuide(); return true; }
       if (this.readerLayer === 'settings' || this.readerLayer === 'contents') this.readerLayer = 'bar';
       else this.leave();
       return true;
@@ -388,7 +396,7 @@ struct ComicHub {
     const sub = this.selected()?.subscription;
     const switching = sub && !sub.issues.some((c: ComicIssue): boolean => c.id === issue.id);
     if (switching && !confirmed) {
-      AlertDialog.show({title:'使用新目录？',message:'打开“' + issue.title + '”后，首张图读取成功才会替换收藏目录和阅读位置。旧记录会保存到本机恢复点。',
+      this.getUIContext().showAlertDialog({title:'使用新目录？',message:'打开“' + issue.title + '”后，首张图读取成功才会替换收藏目录和阅读位置。旧记录会保存到本机恢复点。',
         primaryButton:{value:'保留原目录',action:(): void => {}},
         secondaryButton:{value:'确认切换',action:(): void => { this.read(issue,true); }}
       });
@@ -431,7 +439,25 @@ struct ComicHub {
     if (!this.reading || row.remoteChapter !== this.issue.id || row.remotePage === undefined ||
       this.pages[row.remotePage]?.remoteKey !== row.remoteKey) return;
     this.loaded.add(row.remotePage);
-    if (this.page === row.remotePage) this.remember(this.page);
+    if (this.page === row.remotePage) {
+      if (!this.guideChecked) {
+        this.guideChecked = true;
+        this.comicGuide = FeatureGuide.pending(this.context(),true);
+      }
+      this.remember(this.page);
+    }
+  }
+
+  private finishGuide(): void {
+    this.comicGuide = undefined;
+    if (this.active && this.reading && this.loaded.has(this.page)) this.started = Date.now();
+  }
+
+  private moveGuide(delta: number): void {
+    if (!this.comicGuide) return;
+    const step = FeatureGuide.move(this.context(),this.comicGuide.id,delta);
+    if (step) this.comicGuide = step;
+    else this.finishGuide();
   }
 
   private remember(index: number): void {
@@ -447,7 +473,7 @@ struct ComicHub {
       }
       lib.visit(v.work,this.issue,index,this.sheets.length,this.options);
       this.stamp = stamp;
-      if (this.active && !this.started) this.started = Date.now();
+      if (this.active && !this.started && !this.comicGuide) this.started = Date.now();
     } catch(e) { this.toast(comicError(e)); }
   }
 
@@ -524,14 +550,14 @@ struct ComicHub {
     if (kind === 'back') { this.leave(); return; }
     if (kind === 'pull') { this.komgaProgress(false); return; }
     if (kind === 'send') {
-      AlertDialog.show({title:'发送进度到 Komga？',message:'只发送当前分册的页码。出现超时时请先读取服务器进度再决定是否重试。',
+      this.getUIContext().showAlertDialog({title:'发送进度到 Komga？',message:'只发送当前分册的页码。出现超时时请先读取服务器进度再决定是否重试。',
         primaryButton:{value:'取消',action:(): void => {}},secondaryButton:{value:'发送',action:(): void => { this.komgaProgress(true); }}});
     } else if (kind === 'export') this.permission(true);
   }
 
   private permission(exporting: boolean,issues: ComicIssue[] = []): void {
     if (!['pixiv','komga'].includes(this.view.work.source)) return;
-    AlertDialog.show({title:exporting ? '保存这一页？' : '保存 ' + issues.length + ' 个分册？',
+    this.getUIContext().showAlertDialog({title:exporting ? '保存这一页？' : '保存 ' + issues.length + ' 个分册？',
       message:'仅在拥有作品或获得授权且站点允许时保存。离线页仅存本机，清理缓存不会删除。',
       primaryButton:{value:'取消',action:(): void => {}},secondaryButton:{value:'已获授权，保存',action:(): void => {
         if (exporting) { this.saveImage(); return; }
@@ -550,7 +576,7 @@ struct ComicHub {
   private toggleSaved(): void {
     const w = this.view.work;
     if (this.selected()) {
-      AlertDialog.show({title:'取消收藏？',message:'从本机书架移除，保留最近浏览和已保存的离线页。可在本机恢复点找回。',
+      this.getUIContext().showAlertDialog({title:'取消收藏？',message:'从本机书架移除，保留最近浏览和已保存的离线页。可在本机恢复点找回。',
         primaryButton:{value:'取消',action:(): void => {}},secondaryButton:{value:'移出书架',action:(): void => {
           try { this.service.library.forget(w); this.refresh(); }
           catch(e) { this.toast(comicError(e)); }
@@ -567,7 +593,7 @@ struct ComicHub {
   private requestTranslation(): void {
     const frame = this.view;
     const source = frame.work.source;
-    AlertDialog.show({title:'将公开文字发给翻译服务？',message:(source === 'pixiv' ? '发送本作公开的标题、简介及标签。' :
+    this.getUIContext().showAlertDialog({title:'将公开文字发给翻译服务？',message:(source === 'pixiv' ? '发送本作公开的标题、简介及标签。' :
       '只发送公开的作品简介。') + '接收方为你设置的 LibreTranslate 服务，不发送图片、账号或阅读记录。',
       primaryButton:{value:'取消',action:(): void => {}},secondaryButton:{value:'发送并翻译',action:(): void => {
         this.service.metadata.translate(frame.work,true).then((text: string): void => { if (this.alive) frame.translation = text; })
@@ -689,7 +715,7 @@ struct ComicHub {
       .filter((val: string): boolean => !!val)));
     if (!groups.length) { this.toast('暂无发布组信息'); return; }
     const choices = ['按语言优先'].concat(groups);
-    TextPickerDialog.show({range:choices,selected:Math.max(0,choices.indexOf(this.view.group)),onAccept:(r: TextPickerResult) => {
+    this.getUIContext().showTextPickerDialog({range:choices,selected:Math.max(0,choices.indexOf(this.view.group)),onAccept:(r: TextPickerResult) => {
       this.view.group = Number(r.index) ? choices[Number(r.index)] : '';
       this.view.versions = false;
       const sub = this.selected()?.subscription;
@@ -709,7 +735,7 @@ struct ComicHub {
 
   private menu(w: ComicWork): void {
     const items = w.source === 'pixiv' ? ['查看详情','隐藏这个作品','屏蔽这位画师'] : ['查看详情','隐藏这个作品'];
-    TextPickerDialog.show({range:items,selected:0,onAccept:(r: TextPickerResult) => {
+    this.getUIContext().showTextPickerDialog({range:items,selected:0,onAccept:(r: TextPickerResult) => {
       const i = Number(r.index);
       if (!i) { this.open(w); return; }
       const key = i === 1 ? comicKey(w) : 'artist:' + w.creator;
@@ -1115,14 +1141,14 @@ struct ComicHub {
   }
 
   private clearHistory(): void {
-    AlertDialog.show({title:'清空最近浏览？',message:'收藏中的阅读进度会保留，未收藏作品的试读位置将移除。',
+    this.getUIContext().showAlertDialog({title:'清空最近浏览？',message:'收藏中的阅读进度会保留，未收藏作品的试读位置将移除。',
       primaryButton:{value:'取消',action:(): void => {}},secondaryButton:{value:'清空',action:(): void => {
         this.modify((p: ComicProfile): void => { p.history = []; });
       }}});
   }
 
   private removeJob(job: ComicJob): void {
-    AlertDialog.show({title:'移除这份离线副本？',message:'仅移除此分册的离线页，不影响原书库和本机收藏。',
+    this.getUIContext().showAlertDialog({title:'移除这份离线副本？',message:'仅移除此分册的离线页，不影响原书库和本机收藏。',
       primaryButton:{value:'取消',action:(): void => {}},secondaryButton:{value:'移除',action:(): void => {
         try { this.downloads.remove(job); } catch(e) { this.toast(comicError(e)); }
       }}});
@@ -1211,7 +1237,7 @@ struct ComicHub {
   build() {
     Stack() {
       if (this.reading) {
-        OnlineComicReader({chapters:this.pages,page:$page,options:$options,readerLayer:$readerLayer,
+        OnlineComicReader({chapters:this.pages,page:$page,options:$options,readerLayer:$readerLayer,guiding:!!this.comicGuide,
           title:this.view.work.title + ' · ' + this.issue.title,source:this.view.work.source,
           canNext:this.favIndex + 1 < this.readOrder().length || !!this.view.work.next,
           canPrev:this.favIndex > 0 || !!this.view.work.previous,
@@ -1220,6 +1246,11 @@ struct ComicHub {
           resolver:(c: ChapterRecord,retry: boolean): Promise<string> => this.resolve(c,retry)
         })
         if (this.busy) { LoadingProgress().width(38).height(38).color(Color.White) }
+        if (this.comicGuide) {
+          OnboardingOverlay({step:this.comicGuide,tint:this.accent(),
+            onNext:(): void => this.moveGuide(1),onPrev:(): void => this.moveGuide(-1),
+            onSkip:(): void => { FeatureGuide.skip(this.context(),true); this.finishGuide(); }})
+        }
       } else {
         Column() {
           this.header()

@@ -102,7 +102,7 @@ export struct Plaza {
   }
   private read(file: string): string {
     const raw = this.getUIContext().getHostContext()!.resourceManager.getRawFileContentSync(file)
-    return util.TextDecoder.create('utf-8').decodeWithStream(raw)
+    return util.TextDecoder.create('utf-8').decodeToString(raw)
   }
   aboutToAppear(): void {
     this.db = preferences.getPreferencesSync(this.getUIContext().getHostContext() as common.UIAbilityContext, {name:'plaza'})
@@ -705,7 +705,7 @@ export struct CoverResolver {
     this.attempted.add(book.id)
     try {
       const data=this.getUIContext().getHostContext()!.resourceManager.getRawFileContentSync('QidianCoverLookup.js')
-      const script=util.TextDecoder.create('utf-8').decodeWithStream(data)
+      const script=util.TextDecoder.create('utf-8').decodeToString(data)
       this.controller.loadUrl('https://m.qidian.com/search?kw='+encodeURIComponent(book.title))
       for(let i=0;i<14;i++){
         await new Promise<void>((done)=>{setTimeout(done,600)})

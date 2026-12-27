@@ -6,6 +6,25 @@ export class ShelfService {
     return ['epub-comic', 'cbz', 'zip', 'images', 'remote-manga'].includes(book.fileType.toLowerCase()) || !!book.comicKind;
   }
 
+  static countLabel(book: BookRecord): string {
+    if (!ShelfService.comic(book)) return book.totalChapters + '章';
+    return book.totalChapters + (book.subscription ? ' 话' : ' 页');
+  }
+
+  static comicProgress(book: BookRecord): string {
+    if (book.finishedAt > 0) return '已读完 · ' + ShelfService.countLabel(book);
+    const index = Math.min(Math.max(book.currentChapterIndex,0),Math.max(0,book.totalChapters-1));
+    if (!book.subscription) {
+      if (!book.totalChapters || (!book.lastReadAt && !index)) return '共 ' + ShelfService.countLabel(book);
+      return '第 ' + (index+1) + ' / ' + book.totalChapters + ' 页';
+    }
+    if (!book.subscription.currentId && !book.lastReadAt && !index && !book.currentPageIndex) return '共 ' + ShelfService.countLabel(book);
+    const pages = book.subscription.issues[index]?.pages ?? 0;
+    const page = Math.max(0,book.currentPageIndex)+1;
+    return (book.totalChapters > 1 ? '第 ' + (index+1) + ' 话 · ' : '') +
+      (pages >= page ? page + ' / ' + pages + ' 页' : '第 ' + page + ' 页');
+  }
+
   static section(s: LibrarySnapshot, comic: boolean): ShelfSection {
     return comic ? s.comics : s.novels;
   }

@@ -67,7 +67,7 @@ export class OnboardingManager {
       '在「发现」预览目录，选 TXT 或 EPUB。到「下载管理」查看进度、暂停或续传。\n轻触正文中间打开阅读菜单，长按文字可做标记和笔记。',
       '初识 Zeroria', 'shelf', '', true, false, 5, 6),
     new OnboardingStepInfo('PROFILE', '我的与同步',
-      '在「我的」用 WebDAV 同步书架、头像与进度，也能备份和恢复数据。删书后可能仍有临时副本，可到「清除缓存 → 清除在线章节缓存」单独清理。',
+      '在「我的」设置 WebDAV，或导出文字书备份。清除在线章节缓存不会删除书架上的书。',
       '初识 Zeroria', 'shelf', '', true, false, 6, 6),
 
     new OnboardingStepInfo('DISCOVER', '发现 · 在线搜书',
@@ -101,7 +101,7 @@ export class OnboardingManager {
       '未登录时点「登录账号」。已启用网页登录后，可随时切回「仅用公开章节」。',
       '操作引导', 'home', 'guide_home_account', false, false, 10, 13),
     new OnboardingStepInfo('SYNC', 'WebDAV 同步',
-      '配置自己的服务器，在鸿蒙、安卓、iOS 间同步书架、头像、进度、书签和笔记。',
+      '用自己的 WebDAV 目录同步书籍、进度和笔记。使用云端书架前，请确认其他设备也支持按书同步。',
       '操作引导', 'home', 'guide_home_sync', false, false, 11, 13),
     new OnboardingStepInfo('DOWNLOADS', '在线搜书与浏览器',
       '这里也能快速进入在线搜书或内置浏览器，网页阅读同样支持深浅色。',
@@ -114,7 +114,7 @@ export class OnboardingManager {
       '轻触正文中央呼出或收起顶部和底部悬浮菜单，随时查看进度或返回书架。',
       '阅读操作', 'reader', '', false, true, 1, 4),
     new OnboardingStepInfo('CATALOG', '目录与笔记',
-      '点「目录」跳转章节；在侧栏可切换书签和笔记，漫画 EPUB 会展示缩略图网格。',
+      '点「目录」跳转章节。在侧栏可切换书签和笔记，漫画 EPUB 会展示缩略图网格。',
       '阅读操作', 'reader', '', false, true, 2, 4),
     new OnboardingStepInfo('BOOKMARK', '收藏与划线',
       '点「书签」收藏当前位置，再次点击可取消。长按正文可选中文字并划线写笔记。',
@@ -165,6 +165,23 @@ export class OnboardingManager {
   private static isDeferred(context?: common.UIAbilityContext): boolean {
     const db = OnboardingManager.openPrefs(context);
     return db !== undefined ? (db.getSync(OnboardingManager.DEFERRED_KEY, false) as boolean) : OnboardingManager.memoryDeferred;
+  }
+
+  // A reader step must only appear over a real text book. A pre-v2 installation
+  // with an existing library needs the changes guide, not a repeat of the basics.
+  static resume(context: common.UIAbilityContext,existing: boolean): OnboardingStepInfo | undefined {
+    const db = OnboardingManager.openPrefs(context);
+    const version = db ? db.getSync(OnboardingManager.VERSION_KEY,0) as number : OnboardingManager.memoryVersion;
+    if (version < OnboardingManager.VERSION && (existing || version > 0)) {
+      OnboardingManager.skip(context);
+      return undefined;
+    }
+    const step = OnboardingManager.current(context);
+    if (step?.isReader) {
+      OnboardingManager.save(context,step.id,true);
+      return undefined;
+    }
+    return step;
   }
 
   static current(context?: common.UIAbilityContext): OnboardingStepInfo | undefined {

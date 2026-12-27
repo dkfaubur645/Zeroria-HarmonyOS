@@ -154,7 +154,7 @@ async function readPage(path: string): Promise<string> {
         if (status !== 200) reject(new Error('作品页暂不可用'))
       }).catch((error:Error)=>reject(error))
     })
-    return util.TextDecoder.create('utf-8').decodeWithStream(bytes.subarray(0,length))
+    return util.TextDecoder.create('utf-8').decodeToString(bytes.subarray(0,length))
   } finally { request.destroy() }
 }
 

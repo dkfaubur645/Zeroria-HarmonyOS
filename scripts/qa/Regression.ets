@@ -1,3 +1,6 @@
+import { preferences } from '@kit.ArkData';
+import { CloudIdentity } from '../data/CloudIdentity';
+import { Fanqie } from '../data/Fanqie';
 import { DavFixture } from './DavFixture';
 import { OnlineBookService, OnlineDownloadCancelToken } from '../data/OnlineBookService';
 import { NovelReading, NovelPreferences } from '../data/NovelReading';
@@ -45,13 +48,78 @@ export class Regression {
     hilog.info(0x0000, 'ZParity', '%{public}s', name + ' ' + detail);
   }
 
+  private static isolated(ctx: common.UIAbilityContext): void {
+    if (LibraryStore.rootDir(ctx) !== ctx.filesDir + '/qa_parity/novelreader' ||
+      !PrivateStore.qaOnly() || !Fanqie.qaOnly()) throw new Error('Isolation');
+  }
+
+  // Only staged builds contain these methods or keys. No general-purpose path,
+  // account, credential name or cleanup argument comes from the incoming want.
+  static async cleanup(ctx: common.UIAbilityContext): Promise<void> {
+    Regression.isolated(ctx);
+    const epochs = new Set<string>(['']);
+    const root = LibraryStore.rootDir(ctx);
+    if (fs.accessSync(root)) {
+      epochs.add(LibraryStore.load(ctx).cloudEpoch);
+      for (const file of LibraryStore.history(ctx)) {
+        const data = JSON.parse(fs.readTextSync(root + '/recovery/' + file)) as LibrarySnapshot;
+        if (data.cloudEpoch) epochs.add(data.cloudEpoch);
+      }
+    }
+    const keys = ['v2.active','dav','test-only','comic.komga','comic.kavita','comic.translate'];
+    for (const path of ['','second/','volume/']) {
+      const account = CloudIdentity.account(DavFixture.config(path));
+      keys.push('v2.selected.' + account);
+      epochs.forEach((epoch: string): void => { keys.push('v2.device.' + DataCodec.digest(account + ':' + epoch)); });
+    }
+    for (const key of keys) {
+      PrivateStore.remove(key);
+      if (PrivateStore.get(key)) throw new Error('fixture credential');
+    }
+    Fanqie.clear();
+    for (const key of ['onboarding','plaza','discovery','fanqie_web_books']) {
+      await preferences.deletePreferences(ctx,'qa_' + key);
+    }
+    for (const dir of [ctx.filesDir + '/qa_parity',ctx.cacheDir + '/qa_parity']) {
+      LibraryStore.deleteRecursively(dir);
+      if (fs.accessSync(dir)) throw new Error('fixture path');
+    }
+    Regression.report('cleanup','files=0 cache=0 credentials=0');
+  }
+
   static start(ctx: common.UIAbilityContext, want: Want): void {
+    Regression.isolated(ctx);
     for (const d of [ctx.filesDir + '/qa_parity', ctx.cacheDir + '/qa_parity']) {
       if (!fs.accessSync(d)) fs.mkdirSync(d, true);
     }
     if (!LibraryStore.bookDirectory(ctx,'qa-1').startsWith(ctx.filesDir + '/qa_parity/')) throw new Error('Isolation');
     if (want.parameters?.parity === 'results') hilog.info(0x0000,'ZParity','%{public}s',Regression.results.slice(-24).join(' | '));
     const operation = String(want.parameters?.parity ?? '');
+    if (operation === 'displayqa' || operation === 'displayreset') {
+      const app = ctx.getApplicationContext();
+      const scale = ctx.config.fontSizeScale ?? 1;
+      if (operation === 'displayqa') AppStorage.setOrCreate<number>('originalQaScale',scale);
+      app.setFontSizeScale(operation === 'displayqa' ? 1.45 : AppStorage.get<number>('originalQaScale') ?? scale);
+      setTimeout((): void => {
+        Regression.report(operation,'scale=' + ctx.config.fontSizeScale + ' mode=' + ctx.config.colorMode);
+      },550);
+    }
+    if (operation === 'positions') {
+      const library = LibraryStore.load(ctx);
+      const comic = library.books.find((b: BookRecord): boolean => b.title === 'Harmony CBZ');
+      const text = library.books.find((b: BookRecord): boolean => b.id === 'qa-1');
+      Regression.report('positions','mode=' + library.settings.readMode + ' cbz=' + comic?.currentChapterIndex +
+        ' novel=' + text?.currentChapterIndex + ' y=' + Math.round(text?.scrollOffset ?? 0) + ' anchor=' + text?.position?.bodyOffset);
+    }
+    if (operation === 'damage') {
+      const s = LibraryStore.load(ctx);
+      if (!s.books.some((b: BookRecord): boolean => b.id === 'qa-1' && b.author === '本地回归')) throw new Error('fixture');
+      LibraryStore.checkpoint(ctx,'sample',s.revision);
+      const path = ctx.filesDir + '/qa_parity/novelreader/library.json';
+      LibraryStore.writeAtomic(path + '.bak','fixture-only');
+      LibraryStore.writeAtomic(path,'{');
+      Regression.report('damage','fixture ready books=' + s.books.length + ' notes=' + s.notes.length);
+    }
     if (operation.startsWith('dav')) {
       DavFixture.run(ctx,operation).then((v: string) => Regression.report(operation,v))
         .catch((error: Error) => Regression.report(operation,'error ' + error.message.slice(0,110)));
@@ -166,7 +234,12 @@ export class Regression {
         if (f.timestamp < Date.now() - 3600000 || f.timestamp > Date.now() + 1000) continue;
         const info = f.summary + ' ' + f.reason + ' ' + f.fullLog;
         const frames = info.match(/(?:Index|LibraryStore|ComicReader|ComicService|ComicHub|OnlineComicReader|ComicQueue|ComicSites|SourceCatalog|ComicArchive|BookImporter)\.ets:\d+(?::\d+)?/g);
-        Regression.report('local-fault','type=' + f.type + ' stale=' + info.includes('书库已更新') + ' loc=' +
+        const version = info.match(/(?:Version|VersionName|versionName)\s*[:=]\s*([0-9.]{3,20})/);
+        const reason = info.match(/(?:Error name|Error type|Exception|Reason)\s*[:=]\s*([a-zA-Z0-9_]{1,30})/);
+        const mentions = ['书库已更新','停止写入','TypeError','ReferenceError','RangeError','SyntaxError','BusinessError','onAppForegroundChanged','onPageShow','reloadLibrary','persistProgress','onDownloadedChaptersChanged','saveView','loadChapters','setShelf'].filter((s: string): boolean => info.includes(s));
+        Regression.report('local-fault','ageSec=' + Math.floor((Date.now()-f.timestamp)/1000) +
+          ' version=' + (version ? version[1] : 'unknown') + ' reason=' + (reason ? reason[1] : 'unknown') +
+          ' tags=' + mentions.join(',') + ' type=' + f.type + ' stale=' + info.includes('书库已更新') + ' loc=' +
           (frames ? frames.slice(0,4).join(' ') : 'other'));
         found++;
       }

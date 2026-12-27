@@ -1,5 +1,4 @@
 import { common } from '@kit.AbilityKit';
-import { promptAction } from '@kit.ArkUI';
 import { FanqieWeb } from '../data/FanqieWeb';
 
 @Component
@@ -17,7 +16,7 @@ export struct PlatformAccountsSheet {
 
   private disableFanqie(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    AlertDialog.show({
+    this.getUIContext().showAlertDialog({
       title: '所有番茄小说切回公开章节？',
       message: '正在下载的授权章节可能会暂停。已下载内容保留，官网账号不会退出。',
       primaryButton: {
@@ -30,7 +29,7 @@ export struct PlatformAccountsSheet {
         action: (): void => {
           FanqieWeb.setEnabled(context, false);
           this.fanqieEnabled = false;
-          promptAction.showToast({ message: '已切换为仅用公开章节' });
+          this.getUIContext().getPromptAction().showToast({ message: '已切换为仅用公开章节' });
           this.onDisabled();
           this.onClose();
         }
