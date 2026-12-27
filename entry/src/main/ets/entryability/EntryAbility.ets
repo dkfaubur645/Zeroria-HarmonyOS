@@ -1,3 +1,4 @@
+import { SourceHealth } from '../data/SourceHealth';
 import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
@@ -125,12 +126,14 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<boolean>('appInForeground', true);
     this.updateReaderTopInset();
     this.updateColorMode(this.context.config);
+    SourceHealth.foreground(this.context);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onForeground');
   }
 
   onBackground(): void {
     // Ability has back to background
     AppStorage.setOrCreate<boolean>('appInForeground', false);
+    SourceHealth.pause();
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onBackground');
   }
 }

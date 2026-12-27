@@ -38,6 +38,7 @@ global.AppStorage = { get: (key) => storage.get(key), setOrCreate: (key, value) 
 let secret;
 const mockPrefs = new Map();
 const kits = {
+  '@kit.CryptoArchitectureKit': require('./qa/runtime.cjs').kits['@kit.CryptoArchitectureKit'],
   '@kit.AssetStoreKit': {asset:{
     Tag:{ALIAS:1,SECRET:2,RETURN_TYPE:3,ACCESSIBILITY:4,CONFLICT_RESOLUTION:5},
     ReturnType:{ALL:0},Accessibility:{DEVICE_FIRST_UNLOCKED:1},ConflictResolution:{OVERWRITE:0},

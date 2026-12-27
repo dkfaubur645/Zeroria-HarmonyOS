@@ -85,13 +85,17 @@ export class OnlineRuleAdapter {
   }
 
   static prepareChapterContent(content: HtmlNode, rule: string): void {
-    if (rule.indexOf('base64.decode') < 0) return;
+    const fixed = rule.endsWith('@java:writelnBase64');
+    if (!fixed && rule.indexOf('base64.decode') < 0) return;
     SimpleHtml.select(content, 'script').forEach((script: HtmlNode): void => {
-      const pattern = /document\.writeln\(qsbs\.bb\(['"]([^'"]+)['"]\)\);?/gi;
+      const pattern = fixed ? /\bwriteln\s*\([^'";\r\n]*['"]([A-Za-z0-9+/_=-]+)['"]/gi :
+        /document\.writeln\(qsbs\.bb\(['"]([^'"]+)['"]\)\);?/gi;
       let replacement = '';
       let match = pattern.exec(script.textValue);
       while (match !== null) {
-        replacement += OnlineRuleAdapter.decodeBase64Utf8(match[1]);
+        const decoded = OnlineRuleAdapter.decodeBase64Utf8(match[1]);
+        if (fixed && (!decoded || decoded === match[1] || decoded.includes('\ufffd'))) throw new Error('章节正文解码失败');
+        replacement += decoded + (fixed ? '<br>' : '');
         match = pattern.exec(script.textValue);
       }
       if (replacement.length === 0 || script.parent === undefined) return;
@@ -101,6 +105,73 @@ export class OnlineRuleAdapter {
       wrapper.parent = parent;
       parent.children.splice(index, 1, wrapper);
     });
+  }
+
+  static tocLinks(document: HtmlNode, list: string, selector: string, template: string, id: string): HtmlNode[] {
+    if (!list) return SimpleHtml.select(document, OnlineRuleAdapter.selector(selector));
+    const candidates = SimpleHtml.select(document, list);
+    if (!candidates.length) return [];
+    const longest = candidates.sort((a: HtmlNode, b: HtmlNode): number => b.children.length - a.children.length)[0];
+    const css = SimpleHtml.select(document, 'style').map((s: HtmlNode): string => s.textValue).join('\n');
+    const hidden = /li:nth-(last-)?child\(\s*(\d+)\s*\)\s*\{\s*display\s*:\s*none/gi;
+    let beginning = 0;
+    let end = 0;
+    let match = hidden.exec(css);
+    while (match) {
+      if (match[1]) end = Math.max(end, Number(match[2]));
+      else beginning = Math.max(beginning, Number(match[2]));
+      match = hidden.exec(css);
+    }
+    const rows = longest.children.slice();
+    rows.forEach((row: HtmlNode, i: number): void => {
+      if (i < beginning || i >= rows.length - end) row.remove();
+    });
+    const inner = selector.startsWith(list) ? selector.substring(list.length).replace(/^\s*>\s*/, '') : selector;
+    const links = SimpleHtml.select(longest, inner);
+    const counts = new Map<string, number>();
+    let highest = 0;
+    for (const node of links) {
+      const m = /\/book[_/](\d+)\//.exec(node.attr('href'));
+      if (!m) continue;
+      const count = 1 + (counts.get(m[1]) ?? 0);
+      counts.set(m[1], count);
+      if (count > highest) { highest = count; id = m[1]; }
+    }
+    if (template && /^\d+$/.test(id)) {
+      const base = template.replace('%s', id);
+      for (const node of links) {
+        const m = /\bread_tz\s*\(\s*['"]?(\d+)['"]?\s*\)/.exec(node.attr('onclick'));
+        if (m) node.attributes.set('href', base + m[1] + '.html');
+      }
+    }
+    return links;
+  }
+
+  static sameChapter(first: string, candidate: string): boolean {
+    const base = first.split(/[?#]/)[0].replace(/^https?:\/\/[^/]+/i, '').replace(/(?:\.html?|\/)$/i, '');
+    const path = candidate.split(/[?#]/)[0].replace(/^https?:\/\/[^/]+/i, '').replace(/(?:\.html?|\/)$/i, '');
+    if (!base || !path.startsWith(base)) return false;
+    const tail = path.substring(base.length);
+    return tail === '' ? /[?&](?:page|p)=\d+(?:&|$)/.test(candidate) : /^[-_/]\d+$/.test(tail);
+  }
+
+  static nextScript(document: HtmlNode, rule: string): string {
+    if (rule === 'keyboardRight') {
+      const scripts = SimpleHtml.select(document, 'script').map((s: HtmlNode): string => s.textValue).join('\n');
+      const key = /\bkey\s*={2,3}\s*39\s*\)\s*\{?\s*(?:window\.)?location(?:\.href)?\s*=\s*([\w$]+)/.exec(scripts);
+      if (!key) return '';
+      const value = /(?:^|[\s,;])([\w$]+)\s*=\s*['"]([^'"]+_\d+\.html)['"]/g;
+      let m = value.exec(scripts);
+      while (m) {
+        if (m[1] === key[1]) return m[2];
+        m = value.exec(scripts);
+      }
+      return '';
+    }
+    if (!rule) return '';
+    const scripts = SimpleHtml.select(document, rule.split('@js:')[0]);
+    const next = scripts.length ? /nextpage\s*=\s*[\\]?['"]([^'"]+)['"]/i.exec(scripts[0].text()) : null;
+    return next ? next[1] : '';
   }
 
   static applyTocTransform(document: HtmlNode, sourceId: string): void {

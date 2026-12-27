@@ -1,3 +1,8 @@
+import { SourceCatalog, SourceTransfer } from '../data/SourceCatalog';
+import { SourceHealth, HealthRow } from '../data/SourceHealth';
+import { SourceProtocol } from '../data/SourceProtocol';
+import { OnlineSource } from '../data/SourceModel';
+import { SimpleHtml } from '../data/SimpleHtml';
 import { DataCodec } from '../data/DataCodec';
 import { TextAnchors } from '../data/TextAnchors';
 import { CloudLedger, CloudEvent } from '../data/CloudLedger';
@@ -13,6 +18,11 @@ import { LibraryStore } from '../data/LibraryStore';
 import { OnlineBookExporter } from '../data/OnlineBookExporter';
 import { EpubParser } from '../parser/EpubParser';
 
+class BrowserCase {
+  api: number = 0;
+  expect: string = '';
+  rule: OnlineSource = new OnlineSource();
+}
 export class Regression {
   private static results: string[] = [];
   static report(name: string, detail: string): void {
@@ -26,10 +36,42 @@ export class Regression {
     }
     if (!LibraryStore.bookDirectory(ctx,'qa-1').startsWith(ctx.filesDir + '/qa_parity/')) throw new Error('Isolation');
     if (want.parameters?.parity === 'results') hilog.info(0x0000,'ZParity','%{public}s',Regression.results.slice(-24).join(' | '));
+    if (want.parameters?.parity === 'sources') Regression.sources(ctx);
     if (want.parameters?.parity === 'files') Regression.files(ctx);
     if (want.parameters?.parity === 'seed') Regression.seed(ctx);
     if (want.parameters?.parity === 'probe') Regression.probe();
     if (want.parameters?.parity === 'check') Regression.check(ctx);
+  }
+
+  static async sources(ctx: common.UIAbilityContext): Promise<void> {
+    try {
+      const c = new SourceCatalog(ctx);
+      const rules = c.list();
+      const bytes = ctx.resourceManager.getRawFileContentSync('qa-browser.json');
+      const tests = JSON.parse(DataCodec.text(bytes)) as BrowserCase[];
+      let passed = 0;
+      for (const t of tests) {
+        let result = 'reject';
+        try { SourceProtocol.validate(t.rule,t.api); result = SourceProtocol.profile(t.rule,t.api); }
+        catch (_) { result = 'reject'; }
+        if (result === t.expect) passed++;
+      }
+      let row = new HealthRow();
+      for (let i = 0; i < 3; i++) row = SourceHealth.transition(row,1,2,'首页','连接失败',i,false,100);
+      const offline = SourceHealth.describe(row,2,10).includes('暂时不可用') &&
+        !SourceHealth.describe(row,2,1800010).includes('暂时不可用');
+      const node = SimpleHtml.parse('<li class="active"></li><li><a href="/c/4">下一页</a></li>', 'https://books.example.org/');
+      const selector = SimpleHtml.select(node, 'li.active + li > a[href*="/c/"]:contains(下一页)').length === 1;
+      const sig = DataCodec.text(ctx.resourceManager.getRawFileContentSync('catalog/source_versions.sig'));
+      const bad = ctx.resourceManager.getRawFileContentSync('catalog/source_versions.json');
+      bad[10] ^= 1;
+      let blocked = false;
+      try { c.inspect(bad,sig); } catch (_) { blocked = true; }
+      Regression.report('sources','rules=' + rules.length + ' signed=' + rules.filter((r: OnlineSource): boolean => r.version > 0).length +
+        ' profiles=' + passed + ' selector=' + selector + ' badBlocked=' + blocked + ' health=' + offline);
+      const check = await c.check(new SourceTransfer());
+      Regression.report('remote','revision=' + check.index.revision + ' pending=' + check.pending.length);
+    } catch (e) { Regression.report('sources','notice ' + String(e.message).slice(0,85)); }
   }
 
   static async files(ctx: common.UIAbilityContext): Promise<void> {

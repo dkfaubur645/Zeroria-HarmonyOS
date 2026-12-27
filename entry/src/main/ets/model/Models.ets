@@ -167,6 +167,11 @@ export class OnlineBookResult {
 }
 
 export class OnlineSourceInfo {
+  version: number = 0;
+  api: number = 1;
+  historic: boolean = false;
+  defaultSelected: boolean = true;
+  mayRequireVerification: boolean = false;
   id: string = '';
   name: string = '';
   baseUrl: string = '';

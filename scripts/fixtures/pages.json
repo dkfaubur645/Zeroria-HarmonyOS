@@ -1,0 +1,166 @@
+{
+  "xbiqugu": {
+    "search": "<div id=\"checkform\"><table><tbody><tr><td class=\"even\"><a href=\"/b/1\">书名</a></td></tr></tbody></table></div>",
+    "toc": "<div id=\"list\"><dl><dd><a href=\"/c/1\">第一章</a></dd></dl></div>",
+    "chapter": "<div id=\"content\">样章正文</div>"
+  },
+  "shuhaige": {
+    "search": "<div id=\"sitembox\"><dl><dd><h3><a href=\"/b/1\">书名</a></h3></dd></dl></div>",
+    "toc": "<dl><dt></dt><dt></dt><dd><a href=\"/c/1\">第一章</a></dd></dl>",
+    "chapter": "<div id=\"content\">样章正文</div>"
+  },
+  "mcxs": {
+    "search": "<div class=\"novelslist2\"><ul><li><span class=\"s2 wid\"><a href=\"/b/1\">书名</a></span></li></ul></div>",
+    "toc": "<dl><dt></dt><dt></dt><dd><a href=\"/c/1\">第一章</a></dd></dl>",
+    "chapter": "<div id=\"content\">样章正文</div>"
+  },
+  "nines": {
+    "search": "<div class=\"wrap\"><div><div><div><div class=\"bookinfo\"><h4><a href=\"/b/1\">书名</a></h4></div></div></div></div></div>",
+    "toc": "<dl><dt></dt><dt></dt><dd><a href=\"/c/1\">第一章</a></dd></dl>",
+    "chapter": "<div id=\"content\">样章正文</div>"
+  },
+  "xbiquwk": {
+    "search": "<div id=\"wrapper\"><table><tbody><tr><td><a href=\"/b/1\">书名</a></td></tr></tbody></table></div>",
+    "toc": "<div id=\"list\"><dl><dd><a href=\"/c/1\">第一章</a></dd></dl></div>",
+    "chapter": "<div id=\"content\">样章正文</div>"
+  },
+  "ujxsw": {
+    "search": "<div id=\"main\"><div class=\"shuku_list\"><div class=\"shulist\"><ul><li class=\"three\"><a href=\"/b/1\">书名</a></li></ul></div></div></div>",
+    "toc": "<div id=\"readerlist\"><ul><li><a href=\"/c/1\">第一章</a></li></ul></div>",
+    "chapter": "<div id=\"mlfy_main_text\"><div class=\"read-content\"><p>样章正文</p></div></div>"
+  },
+  "yeudusk": {
+    "search": "<div id=\"jieqi_page_contents\"><div><div></div><div><div><span><a href=\"/b/1\">书名</a></span></div></div></div></div>",
+    "toc": "<ul><li><a href=\"/c/1\">第一章</a></li></ul>",
+    "chapter": "<div id=\"clickeye_content\">样章正文</div>"
+  },
+  "wxsy": {
+    "search": "<body><div class=\"container\"><div><div><ul><li><span class=\"s2\"><a href=\"/b/1\">书名</a></span></li></ul></div></div></div></body>",
+    "toc": "<div class=\"biqunaicc\"><div></div><div><div><ul><li><a href=\"/c/1\">第一章</a></li></ul></div></div></div>",
+    "chapter": "<div class=\"row-detail\"><div><div><script>document.writeln(qsbs.bb(\"5qC356ug5q2j5paH\"));</script></div></div></div>"
+  },
+  "biquge365": {
+    "search": "<body><div class=\"menu\"><div><ul><li><span class=\"name\"><a href=\"/b/1\">书名</a></span></li></ul></div></div></body>",
+    "toc": "<body><div class=\"menu\"><div class=\"border\"><ul><li><a href=\"/c/1\">第一章</a></li></ul></div></div></body>",
+    "chapter": "<div id=\"txt\">样章正文</div>"
+  },
+  "tianxibook": {
+    "search": "<body><div class=\"wrap\"><div><div><div><dl><dt><a href=\"/b/1\">书名</a></dt></dl></div></div></div></div></body>",
+    "toc": "<div id=\"content_1\"><a href=\"/c/1\">第一章</a></div>",
+    "chapter": "<div id=\"booktxt\">样章正文</div>"
+  },
+  "zeroxs": {
+    "search": "<div class=\"result_list\"><ul><li><div class=\"book\"><div class=\"name\"><a href=\"/b/1\">书名</a></div></div></li></ul></div>",
+    "toc": "<div class=\"catalog\"><div><ul><li><a href=\"/c/1\">第一章</a></li></ul></div></div>",
+    "chapter": "<div class=\"content\">样章正文</div>"
+  },
+  "sudugu": {
+    "search": "<div class=\"container\"><div><div><h3><a href=\"/b/1\">书名</a></h3></div></div></div>",
+    "toc": "<div id=\"list\"><ul><li><a href=\"/c/1\">第一章</a></li></ul></div>",
+    "chapter": "<div class=\"con\">样章正文</div>"
+  },
+  "xiaoshuohu": {
+    "toc": "<div id=\"list\"><dl><dd><a href=\"/c/1\">第一章</a></dd></dl></div>",
+    "chapter": "<div id=\"content\">样章正文</div>"
+  },
+  "ttkan": {
+    "toc": "<div class=\"full_chapters\"><div><a href=\"/c/1\">第一章</a></div></div>",
+    "chapter": "<div class=\"content\">样章正文</div>"
+  },
+  "xszj": {
+    "toc": "<div id=\"main\"><section><ol><li><a href=\"/c/1\">第一章</a></li></ol></section></div>",
+    "chapter": "<div id=\"booktxt\">样章正文</div>"
+  },
+  "shuba69": {
+    "toc": "<div id=\"catalog\"><ul><li><a href=\"/c/1\">第一章</a></li></ul></div>",
+    "chapter": "<div class=\"txtnav\">样章正文</div>"
+  },
+  "quanben5": {
+    "search": "<div class=\"pic_txt_list\"><h3><a href=\"/b/1\">书名</a></h3></div>",
+    "toc": "<ul><li><a href=\"/c/1\">第一章</a></li></ul>",
+    "chapter": "<div id=\"content\">样章正文</div>"
+  },
+  "dxmwx": {
+    "search": "<div id=\"ListContents\"><div><div class=\"margin0h5\"><a class=\"fonttext\" href=\"/b/1\">书名</a></div></div></div>",
+    "toc": "<div></div><div></div><div></div><div></div><div><span><a href=\"/c/1\">第一章</a></span></div>",
+    "chapter": "<div id=\"Lab_Contents\">样章正文</div>"
+  },
+  "kks101": {
+    "search": "<div id=\"article_list_content\"><li><div class=\"newnav\"><h3><a></a><a href=\"/b/1\">书名</a></h3></div></li></div>",
+    "toc": "<body><ul><li><a href=\"/c/1\">第一章</a></li></ul></body>",
+    "chapter": "<div id=\"txtcontent\">样章正文</div>"
+  },
+  "xhytd": {
+    "toc": "<div id=\"list\"><dl><dt></dt><dt></dt><dd><a href=\"/c/1\">第一章</a></dd></dl></div>",
+    "chapter": "<div id=\"content\">样章正文</div>"
+  },
+  "dushu96": {
+    "toc": "<div id=\"chapterList\"><li><a href=\"/c/1\">第一章</a></li></div>",
+    "chapter": "<div id=\"content\"><script>document.writeln(qsbs.bb(\"5qC356ug5q2j5paH\"));</script></div>"
+  },
+  "dongtanxs": {
+    "search": "<div class=\"bookinfo\"><h4><a href=\"/b/1\">书名</a></h4></div>",
+    "toc": "<dl><dt></dt><dt></dt><dd><a href=\"/c/1\">第一章</a></dd></dl>",
+    "chapter": "<div id=\"content\">样章正文</div>"
+  },
+  "d8zw": {
+    "search": "<div class=\"box hot\"><dl><dd><h3><a href=\"/b/1\">书名</a></h3></dd></dl></div>",
+    "toc": "<div class=\"book_list2\"><ul><li><a href=\"/c/1\">第一章</a></li></ul></div>",
+    "chapter": "<article class=\"font_max\">样章正文</article>"
+  },
+  "bqg52": {
+    "search": "<ul class=\"txt-list\"><li><span class=\"s2\"><a href=\"/b/1\">书名</a></span></li></ul>",
+    "toc": "<ul class=\"section-list\"><li><a href=\"/c/1\">第一章</a></li></ul>",
+    "chapter": "<div class=\"word_read\"><script>document.writeln(qsbs.bb(\"5qC356ug5q2j5paH\"));</script></div>"
+  },
+  "snxsw": {
+    "search": "<ul class=\"txt-list\"><li><span class=\"s2\"><a href=\"/b/1\">书名</a></span></li></ul>",
+    "toc": "<ul class=\"section-list\"><li><a href=\"/c/1\">第一章</a></li></ul>",
+    "chapter": "<div class=\"word_read\"><script>document.writeln(qsbs.bb(\"5qC356ug5q2j5paH\"));</script></div>"
+  },
+  "xbiqugeinfo": {
+    "search": "<div class=\"box hot\"><dl><dd><h3><a href=\"/b/1\">书名</a></h3></dd></dl></div>",
+    "toc": "<div class=\"book_list2\"><ul><li><a href=\"/c/1\">第一章</a></li></ul></div>",
+    "chapter": "<article class=\"font_max\">样章正文</article>"
+  },
+  "bqginfo": {
+    "search": "<div class=\"book-coverlist\"><h4><a href=\"/b/1\">书名</a></h4></div>",
+    "toc": "<dl id=\"newlist\"><dd><a href=\"/c/1\">第一章</a></dd></dl>",
+    "chapter": "<div id=\"booktxt\">样章正文</div>"
+  },
+  "fsshu": {
+    "search": "<div class=\"box hot\"><dl><dd><h3><a href=\"/b/1\">书名</a></h3></dd></dl></div>",
+    "toc": "<div class=\"book_list2\"><ul><li><a href=\"/c/1\">第一章</a></li></ul></div>",
+    "chapter": "<article class=\"font_max\">样章正文</article>"
+  },
+  "xbiqugecc": {
+    "search": "<ul class=\"txt-list\"><li><span class=\"s2\"><a href=\"/b/1\">书名</a></span></li></ul>",
+    "toc": "<ul class=\"yanqing_list\"><li><a href=\"/c/1\">第一章</a></li></ul>",
+    "chapter": "<div class=\"info_dv1\"><script>document.writeln(qsbs.bb(\"5qC356ug5q2j5paH\"));</script></div>"
+  },
+  "hetushu": {
+    "search": "<dl id=\"body\"><dd><h4><a href=\"/b/1\">书名</a></h4></dd></dl>",
+    "toc": "<dl id=\"dir\"><dd><a href=\"/c/1\">第一章</a></dd></dl>",
+    "chapter": "<div id=\"content\">样章正文</div>"
+  },
+  "linovelib": {
+    "search": "<div class=\"search-result-list\"><h2 class=\"tit\"><a href=\"/b/1\">书名</a></h2></div>",
+    "toc": "<ul class=\"chapter-list\"><li><a href=\"/c/1\">第一章</a></li></ul>",
+    "chapter": "<div id=\"mlfy_main_text\">样章正文</div>"
+  },
+  "biqu22": {
+    "search": "<body><div class=\"container\"><div><div><ul><li><span class=\"s2\"><a href=\"/b/1\">书名</a></span></li></ul></div></div></div></body>",
+    "toc": "<div></div><div></div><div></div><div><ul><li><a href=\"/c/1\">第一章</a></li></ul></div>",
+    "chapter": "<div id=\"content\">样章正文</div>"
+  },
+  "ranwen8": {
+    "search": "<body><div class=\"padding\"><div><table><tbody><tr><td><a href=\"/b/1\">书名</a></td></tr></tbody></table></div></div></body>",
+    "toc": "<div class=\"chapterlist\"><li><a href=\"/c/1\">第一章</a></li></div>",
+    "chapter": "<div id=\"htmlContent\"><script>document.writeln(qsbs.bb(\"5qC356ug5q2j5paH\"));</script></div>"
+  },
+  "laoyaoxs": {
+    "search": "<div class=\"result\"><ul><li><div class=\"book_inf\"><h3><a href=\"/b/1\">书名</a></h3></div></li></ul></div>",
+    "toc": "<div id=\"chapters\"><a href=\"/c/1\">第一章</a></div>",
+    "chapter": "<div id=\"txt\">样章正文</div>"
+  }
+}

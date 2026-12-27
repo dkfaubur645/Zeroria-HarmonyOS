@@ -1,0 +1,128 @@
+[
+  {
+    "id": "biqu22",
+    "name": "笔趣阁22",
+    "baseUrl": "https://www.22biqu.com/",
+    "enabled": false,
+    "comment": "原域名已失效，搜索接口返回404，暂时停用",
+    "search": {
+      "url": "https://www.22biqu.com/ss/",
+      "method": "post",
+      "data": {
+        "searchkey": "%s",
+        "Submit": "搜索"
+      },
+      "result": "body > div.container > div > div > ul > li",
+      "bookName": "span.s2 > a",
+      "author": "span.s4",
+      "category": "span.s1",
+      "latestChapter": "span.s3",
+      "lastUpdateTime": "span.s5"
+    },
+    "book": {
+      "latestChapter": "meta[property=\"og:novel:lastest_chapter_name\"]"
+    },
+    "toc": {
+      "item": "div:nth-child(4) > ul > li > a",
+      "nextPage": "#indexselect > option"
+    },
+    "chapter": {
+      "title": ".title",
+      "content": "#content",
+      "paragraphTagClosed": true,
+      "filterTxt": "\\(本章完\\)",
+      "filterTag": "script",
+      "nextPage": "#next_url"
+    },
+    "crawl": {
+      "timeoutMillis": 15000,
+      "minIntervalMillis": 500,
+      "maxIntervalMillis": 1200,
+      "maxRetries": 2,
+      "concurrency": 4
+    }
+  },
+  {
+    "id": "ranwen8",
+    "name": "燃文小说网",
+    "baseUrl": "https://www.ranwen8.cc/",
+    "enabled": true,
+    "comment": "已适配 Base64 正文；站点限流时可改用内置浏览器在线阅读",
+    "search": {
+      "url": "https://www.ranwen8.cc/search.html",
+      "method": "post",
+      "data": {
+        "submit": "搜索",
+        "s": "%s"
+      },
+      "result": "body > div.padding > div > table > tbody > tr",
+      "bookName": "td:nth-child(1) > a",
+      "author": "td:nth-child(3)",
+      "latestChapter": "td:nth-child(2) > a",
+      "lastUpdateTime": "td:nth-child(4)"
+    },
+    "book": {
+      "url": "https://www.ranwen8.cc/book/(.*?)/",
+      "bookName": "meta[property=\"og:title\"]",
+      "author": "#info > h1 > small > a"
+    },
+    "toc": {
+      "url": "https://www.ranwen8.cc/book/%s/index_1.html",
+      "item": ".chapterlist > li > a",
+      "nextPage": ".input-group select > option"
+    },
+    "chapter": {
+      "title": "#jsnc_l > div > h1",
+      "content": "#htmlContent@java:base64.decode()",
+      "paragraphTagClosed": false,
+      "filterTxt": "首发：~小÷说◎网】，♂小÷说◎网】，",
+      "filterTag": "",
+      "nextPage": "#link-next"
+    },
+    "crawl": {
+      "timeoutMillis": 15000,
+      "minIntervalMillis": 800,
+      "maxIntervalMillis": 1600,
+      "maxRetries": 2,
+      "concurrency": 1
+    }
+  },
+  {
+    "id": "laoyaoxs",
+    "name": "老幺小说网",
+    "baseUrl": "https://www.laoyaoxs.org/",
+    "enabled": true,
+    "comment": "限流书源；按 data-id 还原段落；同步上游 1–2 秒间隔，遇限流自动退避",
+    "search": {
+      "url": "https://www.laoyaoxs.org/search.php?key=%s",
+      "method": "get",
+      "result": ".result > ul > li",
+      "bookName": ".book_inf > h3 > a",
+      "author": ".book_inf > p.tags > span:nth-child(1) > a",
+      "latestChapter": ".book_inf > p:nth-child(3) > a",
+      "nextPage": ".result > div > span > a:not(.sl)"
+    },
+    "book": {
+      "url": "https://www.laoyaoxs.org/info/(.*?).html",
+      "bookName": "body > div.main > div > div.left.w_860 > div:nth-child(1) > div.detail > h1"
+    },
+    "toc": {
+      "url": "https://www.laoyaoxs.org/list/%s/",
+      "item": "#chapters > a"
+    },
+    "chapter": {
+      "title": "#chapter-name > h2",
+      "content": "#txt@js:data-id",
+      "paragraphTagClosed": true,
+      "filterTxt": "",
+      "filterTag": ""
+    },
+    "crawl": {
+      "timeoutMillis": 18000,
+      "minIntervalMillis": 1000,
+      "maxIntervalMillis": 2000,
+      "maxRetries": 2,
+      "concurrency": 1
+    }
+  }
+]

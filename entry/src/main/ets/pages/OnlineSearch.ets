@@ -16,6 +16,14 @@ export struct OnlineSearch {
   @State private history:string[]=[]
   @State private web:boolean=false
   @State private webUrl:string=''
+  @StorageLink('sourceCatalogRevision') @Watch('refreshCatalog') private sourceRevision: number = 0;
+  private async refreshCatalog(): Promise<void> {
+    if (!this.service) return;
+    const ids = this.selectedSourceIds.slice();
+    this.sources = await this.service.getSources();
+    this.selectedSourceIds = this.sources.filter((s: OnlineSourceInfo): boolean => s.enabled && s.searchable &&
+      ids.includes(s.id)).map((s: OnlineSourceInfo): string => s.id);
+  }
   @State private sourceSheet:boolean=false
   @State private downloads:boolean=false
   @State private pick:boolean=false
@@ -112,6 +120,9 @@ export struct OnlineSearch {
       if(this.db?.hasSync('selection')){
         const ids=this.db.getSync('selection',[]) as string[]
         this.selectedSourceIds=this.selectedSourceIds.filter((id:string)=>ids.includes(id))
+      } else {
+        this.selectedSourceIds = this.sources.filter((s: OnlineSourceInfo): boolean => s.enabled && s.searchable &&
+          s.defaultSelected).map((s: OnlineSourceInfo): string => s.id);
       }
     } catch (error) {
       this.statusText = `读取书源失败：${String(error)}`;

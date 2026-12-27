@@ -1,3 +1,6 @@
+import { SourceHealth } from './SourceHealth';
+import { SourceCatalog } from './SourceCatalog';
+import { SourceProtocol } from './SourceProtocol';
 import { Fanqie, FanqieConfig } from './Fanqie';
 import { FanqieCatalog, FanqieCatalogChapter, FanqieNative, FanqieSearchPage } from './FanqieNative';
 import { FanqieWeb, FanqieWebSession } from './FanqieWeb';
@@ -14,79 +17,7 @@ import { OnlineChapterCache } from './OnlineChapterCache';
 import { OnlineChapterPublisher, OnlineDownloadState } from './OnlineDownloadState';
 import { HtmlNode, SimpleHtml } from './SimpleHtml';
 
-class SourceSearchData {
-  name: string = '';
-  s: string = '';
-  searchkey: string = '';
-  searchtype: string = '';
-  Submit: string = '';
-  type: string = '';
-}
-
-class SourceSearchRule {
-  url: string = '';
-  method: string = 'get';
-  data: SourceSearchData = new SourceSearchData();
-  result: string = '';
-  bookName: string = '';
-  author: string = '';
-  category: string = '';
-  latestChapter: string = '';
-  lastUpdateTime: string = '';
-  status: string = '';
-  nextPage: string = '';
-  disabled: boolean = false;
-  cookies: string = '';
-  minIntervalMillis: number = 0;
-}
-
-class SourceBookRule {
-  url: string = '';
-  bookName: string = '';
-  author: string = '';
-  category: string = '';
-  intro: string = '';
-}
-
-class SourceTocRule {
-  url: string = '';
-  baseUri: string = '';
-  item: string = '';
-  nextPage: string = '';
-  isDesc: boolean = false;
-}
-
-class SourceChapterRule {
-  title: string = '';
-  content: string = '';
-  filterTxt: string = '';
-  filterTag: string = '';
-  nextPage: string = '';
-  nextPageInJs: string = '';
-  nextChapterLink: string = '';
-}
-
-class SourceCrawlRule {
-  timeoutMillis: number = 15000;
-  minIntervalMillis: number = 0;
-  maxIntervalMillis: number = 0;
-  maxRetries: number = 2;
-  concurrency: number = 1;
-}
-
-class OnlineSource {
-  id: string = '';
-  name: string = '';
-  baseUrl: string = '';
-  enabled: boolean = true;
-  needProxy: boolean = false;
-  comment: string = '';
-  search: SourceSearchRule = new SourceSearchRule();
-  book: SourceBookRule = new SourceBookRule();
-  toc: SourceTocRule = new SourceTocRule();
-  chapter: SourceChapterRule = new SourceChapterRule();
-  crawl: SourceCrawlRule = new SourceCrawlRule();
-}
+import { SourceSearchData, SourceSearchRule, SourceBookRule, SourceTocRule, SourceChapterRule, SourceCrawlRule, OnlineSource } from './SourceModel';
 
 export class ChapterReference {
   title: string = '';
@@ -154,7 +85,9 @@ export class OnlineDownloadCancelToken {
 export class OnlineBookService {
   private context: common.UIAbilityContext;
   private sources: Array<OnlineSource> = new Array<OnlineSource>();
+  private catalogGeneration: number = -1;
   private searchOptions: OnlineSearchOptions;
+  private static recentGood: Map<string, number> = new Map<string, number>();
   private static nextRequestAt: Map<string, number> = new Map<string, number>();
   private static backoffUntil: Map<string, number> = new Map<string, number>();
 
@@ -179,6 +112,11 @@ export class OnlineBookService {
     return this.sources.map((source: OnlineSource): OnlineSourceInfo => {
       const info = new OnlineSourceInfo();
       info.id = source.id;
+      info.version = source.version;
+      info.api = source.api;
+      info.historic = source.historic ?? false;
+      info.defaultSelected = source.defaultSelected ?? !info.historic;
+      info.mayRequireVerification = source.mayRequireVerification ?? false;
       info.name = source.name;
       info.baseUrl = source.baseUrl;
       info.enabled = source.enabled;
@@ -741,7 +679,12 @@ export class OnlineBookService {
   }
 
   private async ensureSources(): Promise<void> {
-    if (this.sources.length > 0) {
+    if (this.sources.length > 0 && this.catalogGeneration === SourceCatalog.generation) {
+      return;
+    }
+    this.catalogGeneration = SourceCatalog.generation;
+    if (typeof this.context.resourceManager.getRawFileContentSync === 'function') {
+      this.sources = new SourceCatalog(this.context).list().map((src: OnlineSource): OnlineSource => this.applySourceDefaults(src));
       return;
     }
     const bytes = await this.context.resourceManager.getRawFileContent('online_sources.json');
@@ -753,6 +696,12 @@ export class OnlineBookService {
   private applySourceDefaults(raw: OnlineSource): OnlineSource {
     const source = new OnlineSource();
     source.id = raw.id ?? '';
+    source.version = raw.version ?? 0;
+    source.api = raw.api ?? 1;
+    source.browserProfile = raw.browserProfile ?? 'mobile';
+    source.historic = raw.historic;
+    source.defaultSelected = raw.defaultSelected;
+    source.mayRequireVerification = raw.mayRequireVerification;
     source.name = raw.name ?? '';
     source.baseUrl = raw.baseUrl ?? '';
     source.enabled = raw.enabled ?? true;
@@ -760,6 +709,8 @@ export class OnlineBookService {
     source.comment = raw.comment ?? '';
 
     const search = raw.search ?? new SourceSearchRule();
+    source.search.timeoutMillis = search.timeoutMillis ?? 0;
+    source.search.stripTitlePrefix = search.stripTitlePrefix ?? false;
     source.search.url = search.url ?? '';
     source.search.method = search.method ?? 'get';
     source.search.result = search.result ?? '';
@@ -774,6 +725,8 @@ export class OnlineBookService {
     source.search.cookies = search.cookies ?? '';
     source.search.minIntervalMillis = search.minIntervalMillis ?? 0;
     const data = search.data ?? new SourceSearchData();
+    source.search.data.submit = data.submit ?? '';
+    source.search.data.searchKey = data.searchKey ?? '';
     source.search.data.name = data.name ?? '';
     source.search.data.s = data.s ?? '';
     source.search.data.searchkey = data.searchkey ?? '';
@@ -782,6 +735,7 @@ export class OnlineBookService {
     source.search.data.type = data.type ?? '';
 
     const book = raw.book ?? new SourceBookRule();
+    source.book.timeoutMillis = book.timeoutMillis ?? 0;
     source.book.url = book.url ?? '';
     source.book.bookName = book.bookName ?? '';
     source.book.author = book.author ?? '';
@@ -789,13 +743,18 @@ export class OnlineBookService {
     source.book.intro = book.intro ?? '';
 
     const toc = raw.toc ?? new SourceTocRule();
+    source.toc.timeoutMillis = toc.timeoutMillis ?? 0;
+    source.toc.list = toc.list ?? '';
     source.toc.url = toc.url ?? '';
     source.toc.baseUri = toc.baseUri ?? '';
-    source.toc.item = toc.item ?? '';
+    source.toc.item = source.id === 'fanqie' && toc.item === 'chapterListWithVolume' ?
+      '.chapter-item a.chapter-item-title' : (toc.item ?? '');
     source.toc.nextPage = toc.nextPage ?? '';
     source.toc.isDesc = toc.isDesc ?? false;
 
     const chapter = raw.chapter ?? new SourceChapterRule();
+    source.chapter.timeoutMillis = chapter.timeoutMillis ?? 0;
+    source.chapter.sameChapterOnly = chapter.sameChapterOnly ?? false;
     source.chapter.title = chapter.title ?? '';
     source.chapter.content = chapter.content ?? '';
     source.chapter.filterTxt = chapter.filterTxt ?? '';
@@ -832,6 +791,8 @@ export class OnlineBookService {
       this.appendFormValue(values, 's', source.search.data.s, keyword);
       this.appendFormValue(values, 'searchkey', source.search.data.searchkey, keyword);
       this.appendFormValue(values, 'searchtype', source.search.data.searchtype, keyword);
+      this.appendFormValue(values, 'submit', source.search.data.submit, keyword);
+      this.appendFormValue(values, 'searchKey', source.search.data.searchKey, keyword);
       this.appendFormValue(values, 'Submit', source.search.data.Submit, keyword);
       this.appendFormValue(values, 'type', source.search.data.type, keyword);
       body = values.join('&');
@@ -867,9 +828,11 @@ export class OnlineBookService {
   }
 
   private appendSearchResult(scope: HtmlNode, source: OnlineSource, output: Array<OnlineBookResult>): void {
-    const bookName = this.selectValue(scope, source.search.bookName, true);
+    let bookName = this.selectValue(scope, source.search.bookName, true);
+    if (source.search.stripTitlePrefix) bookName = bookName.replace(/^\[[^\]]*\]\s*/, '');
+    if (output.length >= 60) return;
     const bookUrl = this.selectValue(scope, source.search.bookName, false);
-    if (bookName.length === 0 || bookUrl.length === 0 ||
+    if (bookName.length === 0 || bookUrl.length === 0 || (source.version > 0 && !SourceProtocol.allowed(source, bookUrl)) ||
       output.some((item: OnlineBookResult): boolean => item.url === bookUrl)) {
       return;
     }
@@ -938,13 +901,15 @@ export class OnlineBookService {
   private async parseToc(source: OnlineSource, bookUrl: string, bookDocument?: HtmlNode,
     cancelToken: OnlineDownloadCancelToken = new OnlineDownloadCancelToken()): Promise<Array<ChapterReference>> {
     let tocUrl = bookUrl;
+    let bookId = '';
     const pattern = source.book.url;
     const template = source.toc.url.length > 0 ? source.toc.url : source.toc.baseUri;
     if (pattern.length > 0 && template.length > 0) {
       try {
         const match = new RegExp(pattern).exec(bookUrl);
         if (match !== null && match.length > 1) {
-          tocUrl = template.replace('%s', match[1]);
+          bookId = match[1];
+          tocUrl = template.replace('%s', bookId);
         }
       } catch (error) {
         tocUrl = bookUrl;
@@ -963,13 +928,14 @@ export class OnlineBookService {
       visited.add(currentUrl);
       cancelToken.throwIfCancelled();
       const document = currentUrl === bookUrl && bookDocument !== undefined ? bookDocument :
-        await this.requestDocument(currentUrl, source, '', false, cancelToken);
+        await this.requestDocument(currentUrl, source, '', false, cancelToken, source.toc.timeoutMillis, '目录');
       OnlineRuleAdapter.applyTocTransform(document, source.id);
-      const nodes = SimpleHtml.select(document, OnlineRuleAdapter.selector(source.toc.item));
+      const nodes = OnlineRuleAdapter.tocLinks(document,source.toc.list,source.toc.item,source.toc.baseUri,bookId);
       nodes.forEach((node: HtmlNode): void => {
         const title = node.text();
         const url = this.nodeUrl(node);
-        if (title.length > 0 && url.length > 0 && !chapterUrls.has(url)) {
+        if (title.length > 0 && url.length > 0 && !chapterUrls.has(url) &&
+          (source.version === 0 || SourceProtocol.allowed(source, url))) {
           chapterUrls.add(url);
           const reference = new ChapterReference();
           reference.title = title;
@@ -1078,7 +1044,7 @@ export class OnlineBookService {
             continue;
           }
           visited.add(pageUrl);
-          const document = await this.requestDocument(pageUrl, source, '', false, cancelToken);
+          const document = await this.requestDocument(pageUrl, source, '', false, cancelToken, source.chapter.timeoutMillis, '正文');
           const contentNodes = SimpleHtml.select(document, OnlineRuleAdapter.selector(source.chapter.content));
           if (contentNodes.length === 0) {
             throw new Error('正文为空');
@@ -1106,26 +1072,23 @@ export class OnlineBookService {
           if (normalized.length > 0) {
             parts.push(normalized);
           }
-          if (source.chapter.nextPage.length > 0) {
-            const nextNodes = SimpleHtml.select(document, source.chapter.nextPage);
-            if (nextNodes.length > 0) {
-              const label = nextNodes[0].text();
-              const nextUrl = this.nodeUrl(nextNodes[0]);
-              if (!knownChapters.has(nextUrl) && this.isChapterPageLink(source, pageUrl, nextUrl, label, visited)) {
-                pages.push(nextUrl);
-              }
-            }
+          if (!normalized || /^(?:本章(?:节)?(?:内容)?(?:正在|尚未|暂未|暂时无法)(?:更新|加载|显示)|章节内容正在手打中|正文加载中|正在转码)/.test(normalized)) {
+            throw new OnlineHttpError('站点尚未提供本页正文，没有保存残缺章节', false);
           }
-          if (pages.length === pageIndex + 1 && source.chapter.nextPageInJs.length > 0) {
-            const selector = source.chapter.nextPageInJs.split('@js:')[0];
-            const scriptNodes = SimpleHtml.select(document, selector);
-            if (scriptNodes.length > 0) {
-              const match = scriptNodes[0].text().match(/nextpage\s*=\s*[\\]?['"]([^'"]+)['"]/i);
-              if (match !== null) {
-                const nextUrl = SimpleHtml.resolveUrl(pageUrl, match[1]);
-                if (!knownChapters.has(nextUrl) && this.isChapterPageLink(source, pageUrl, nextUrl, '', visited)) {
-                  pages.push(nextUrl);
-                }
+          const scriptTarget = OnlineRuleAdapter.nextScript(document,source.chapter.nextPageInJs);
+          const scripted = SimpleHtml.resolveUrl(pageUrl,scriptTarget);
+          if (scripted && !knownChapters.has(scripted) && this.isChapterPageLink(source,pageUrl,scripted,'',visited,reference.url)) {
+            pages.push(scripted);
+          } else {
+            const explicit = source.chapter.nextPage.length > 0;
+            const nextNodes = SimpleHtml.select(document, explicit ? source.chapter.nextPage : 'a');
+            for (const node of nextNodes) {
+              const label = node.text();
+              const nextUrl = this.nodeUrl(node);
+              if (!explicit && (!/下一页|继续阅读/.test(label) || !OnlineRuleAdapter.sameChapter(reference.url,nextUrl))) continue;
+              if (!knownChapters.has(nextUrl) && this.isChapterPageLink(source,pageUrl,nextUrl,label,visited,reference.url)) {
+                pages.push(nextUrl);
+                break;
               }
             }
           }
@@ -1269,7 +1232,8 @@ export class OnlineBookService {
     searching: boolean = false): Promise<string> {
     const retries = session !== undefined ? 0 : (searching ? Math.min(1, source.crawl.maxRetries) : source.crawl.maxRetries);
     const timeoutMillis = Math.max(1, searching ?
-      Math.min(source.crawl.timeoutMillis, this.searchOptions.requestTimeoutMillis) : source.crawl.timeoutMillis);
+      Math.min(source.search.timeoutMillis || source.crawl.timeoutMillis, this.searchOptions.requestTimeoutMillis) :
+      (source.chapter.timeoutMillis || source.crawl.timeoutMillis));
     for (let attempt = 0; ; attempt++) {
       await this.waitForSource(source, searching, token, session !== undefined);
       const header: Record<string, string> = {
@@ -1338,11 +1302,27 @@ export class OnlineBookService {
 
   private async requestDocument(url: string, source: OnlineSource, body: string = '',
     preprocessSearch: boolean = false,
-    cancelToken: OnlineDownloadCancelToken = new OnlineDownloadCancelToken()): Promise<HtmlNode> {
-    if (source.id === 'fanqie') url = Fanqie.bookUrl(url)
+    cancelToken: OnlineDownloadCancelToken = new OnlineDownloadCancelToken(), stageTimeout: number = 0, phase: string = '详情'): Promise<HtmlNode> {
+    const start = Date.now();
+    const net = SourceHealth.network();
+    const stage = preprocessSearch ? '搜索' : phase;
+    const note = (msg: string): void => {
+      if (source.version && !cancelToken.cancelled) {
+        const key = source.id + '.' + stage;
+        if (msg === '可达' && Date.now() - (OnlineBookService.recentGood.get(key) ?? 0) < 60000) return;
+        OnlineBookService.recentGood.set(key,msg === '可达' ? Date.now() : 0);
+        new SourceHealth(this.context).record(source,stage,msg,net,Date.now() - start);
+      }
+    };
+    if (source.id === 'fanqie') url = Fanqie.bookUrl(url);
+    else if ((source.version > 0 || source.historic) && !SourceProtocol.allowed(source, url, preprocessSearch)) {
+      throw new OnlineHttpError('链接超出书源允许的范围', false);
+    }
+    const agent = source.browserProfile === 'desktop' ? SourceProtocol.DESKTOP : SourceProtocol.MOBILE;
     const retries = preprocessSearch ? Math.min(1, source.crawl.maxRetries) : source.crawl.maxRetries;
     const timeoutMillis = Math.max(1, preprocessSearch ?
-      Math.min(source.crawl.timeoutMillis, this.searchOptions.requestTimeoutMillis) : source.crawl.timeoutMillis);
+      Math.min(source.search.timeoutMillis || source.crawl.timeoutMillis, this.searchOptions.requestTimeoutMillis) :
+      (stageTimeout || source.book.timeoutMillis || source.crawl.timeoutMillis));
     for (let attempt = 0; ; attempt++) {
     await this.waitForSource(source, preprocessSearch, cancelToken);
     const request = http.createHttp();
@@ -1350,7 +1330,9 @@ export class OnlineBookService {
       method: body.length > 0 ? http.RequestMethod.POST : http.RequestMethod.GET,
       expectDataType: http.HttpDataType.ARRAY_BUFFER,
       connectTimeout: timeoutMillis,
-      readTimeout: timeoutMillis
+      readTimeout: timeoutMillis,
+      maxLimit: 6 * 1024 * 1024,
+      maxRedirects: 0
     };
     if (source.id === 'fanqie') {
       // Mobile browser pages only contain the latest 50 chapters in reverse order.
@@ -1360,7 +1342,7 @@ export class OnlineBookService {
       };
     } else if (body.length > 0) {
       options.header = {
-        'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36',
+        'User-Agent': agent,
         'Referer': source.baseUrl.replace(/\/+$/, ''),
         'Cookie': preprocessSearch ? source.search.cookies : '',
         'Accept': 'text/html,application/xhtml+xml',
@@ -1369,7 +1351,7 @@ export class OnlineBookService {
       options.extraData = body;
     } else {
       options.header = {
-        'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36',
+        'User-Agent': agent,
         'Referer': source.baseUrl.replace(/\/+$/, ''),
         'Cookie': preprocessSearch ? source.search.cookies : '',
         'Accept': 'text/html,application/xhtml+xml'
@@ -1386,9 +1368,9 @@ export class OnlineBookService {
           Math.max(0, Date.parse(retryAfter) - Date.now());
         OnlineBookService.backoffUntil.set(source.id, Date.now() +
           Math.min(120000, Math.max(1000 * Math.pow(2, attempt), retryMillis || 0)));
-        throw new OnlineHttpError(`HTTP ${response.responseCode}`, true);
+        throw new OnlineHttpError(`HTTP ${response.responseCode}`, response.responseCode !== 429 || (retryMillis > 0 && retryMillis <= 120000 && attempt === 0));
       }
-      if (response.responseCode < 200 || response.responseCode >= 400) {
+      if (response.responseCode < 200 || response.responseCode >= 300) {
         throw new OnlineHttpError(`HTTP ${response.responseCode}`, false);
       }
       const bytes = new Uint8Array(response.result as ArrayBuffer);
@@ -1416,15 +1398,26 @@ export class OnlineBookService {
       }
       if (/(访问过于频繁|请求过于频繁|操作过于频繁|访问频率过高|too many requests|rate limit exceeded)/i.test(html)) {
         OnlineBookService.backoffUntil.set(source.id, Date.now() + 2000 * Math.pow(2, attempt));
-        throw new OnlineHttpError('站点限流，请稍后重试', true);
+        throw new OnlineHttpError('站点限流，请稍后重试', false);
       }
+      if (/cf-chl-|<title>[^<]*(?:验证|just a moment|access denied|安全检查)|captcha-container/i.test(html)) {
+        throw new OnlineHttpError('站点需要验证或访问受限', false);
+      }
+      note('可达');
       return SimpleHtml.parse(html, url);
     } catch (error) {
       cancelToken.throwIfCancelled();
       if (error instanceof OnlineHttpError && (!error.retryable || attempt >= retries)) {
+        const msg = String(error.message);
+        const code = /HTTP (\d+)/.exec(msg);
+        note(code ? SourceHealth.classify(Number(code[1]),'') : msg.includes('限流') ? '请求限流' :
+          msg.includes('验证') ? '需要验证' : '访问受限');
         throw error as OnlineHttpError;
       }
-      if (attempt >= retries) throw new Error(String(error));
+      if (attempt >= retries) {
+        note(SourceHealth.classify(Number(error.code),''));
+        throw new Error(String(error));
+      }
       await this.delay(Math.min(15000, 500 * Math.pow(2, attempt)), cancelToken);
     } finally {
       request.destroy();
@@ -1508,12 +1501,14 @@ export class OnlineBookService {
   }
 
   private isChapterPageLink(source: OnlineSource, currentUrl: string, nextUrl: string, label: string,
-    visited: Set<string>): boolean {
+    visited: Set<string>, firstUrl: string = currentUrl): boolean {
     if (nextUrl.length === 0 || nextUrl === currentUrl || visited.has(nextUrl) || !this.sameHost(currentUrl, nextUrl)) {
       return false;
     }
     const normalizedLabel = SimpleHtml.cleanText(label).toLowerCase();
-    if (/下一章|下章|没有了|已完结|next\s*chapter|end/.test(normalizedLabel)) {
+    if (source.chapter.sameChapterOnly && !OnlineRuleAdapter.sameChapter(firstUrl, nextUrl)) return false;
+    if (/没有了|已完结|书末页|next\s*chapter|end/.test(normalizedLabel) ||
+      (/下一章|下章/.test(normalizedLabel) && !OnlineRuleAdapter.sameChapter(firstUrl,nextUrl))) {
       return false;
     }
     if (source.chapter.nextChapterLink.length > 0) {

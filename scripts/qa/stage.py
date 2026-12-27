@@ -38,6 +38,8 @@ for f in Path(__file__).parent.glob('*.ets'):
         shutil.copy2(f,DEST/'entry/src/ohosTest/ets/test/Ability.test.ets')
     else: shutil.copy2(f,d/f.name)
 shutil.copy2(ROOT/'scripts/fixtures/cloud.json', DEST/'entry/src/main/resources/rawfile/qa-cloud.json')
+cases=json.loads((ROOT/'scripts/fixtures/browser-profile.json').read_text())
+(DEST/'entry/src/main/resources/rawfile/qa-browser.json').write_text(json.dumps([{'api':c['api'],'expect':c['expect'],'rule':{**cases['baseRule'],**c['fields']}} for c in cases['cases']]))
 a=ets/'entryability/EntryAbility.ets'
 src=a.read_text()
 src="import { Regression } from '../qa/Regression';\n"+src

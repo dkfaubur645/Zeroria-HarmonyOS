@@ -6,6 +6,7 @@ import { LocalFiles } from '../data/LocalFiles';
 import { ChapterSplitMode, TxtParser } from '../parser/TxtParser';
 import { TextAnchors } from '../data/TextAnchors';
 import { ShelfSwitch } from '../components/ShelfSwitch';
+import { SourceManager } from '../components/SourceManager';
 import { ShelfService } from '../data/ShelfService';
 import { ComicReader } from '../components/ComicReader';
 import { OnboardingOverlay } from '../components/OnboardingOverlay';
@@ -3391,6 +3392,7 @@ struct Index {
           this.importBooks();
         })
         this.HomeAction('在线搜书', '选书源搜索并以 TXT / EPUB 后台下载', () => this.openOnlineSearch(), 'guide_home_online')
+        this.HomeAction('小说书源管理', '检查规则更新、复测站点与恢复内置书源', () => this.openUtility('sources'))
         this.HomeAction('内置浏览器', '浏览小说站点并直接进入在线阅读', () => this.openBrowser())
         this.HomeAction('番茄小说（兼容服务）', '默认已支持原生公开章节；此处可配置自建正文服务', () => this.openUtility('fanqie'))
         this.HomeAction('WebDAV 同步', '与安卓端同步书籍、进度、书签和笔记', () => this.openUtility('webdav'), 'guide_home_sync')
@@ -3458,7 +3460,7 @@ struct Index {
 
       Column() {
         Row() {
-          Text(this.utilityPage === 'split' ? '重新分章' : this.utilityPage === 'groups' ? (this.movingGroup ? '移动到分组' : '书架分组') :
+          Text(this.utilityPage === 'sources' ? '小说书源管理' : this.utilityPage === 'split' ? '重新分章' : this.utilityPage === 'groups' ? (this.movingGroup ? '移动到分组' : '书架分组') :
             this.utilityPage === 'stats' ? '阅读统计' : this.utilityPage === 'history' ? '最近阅读' :
             this.utilityPage === 'goal' ? '每日阅读目标' : this.utilityPage === 'category' ? '分类筛选' :
               this.utilityPage === 'imports' ? '导入记录' : this.utilityPage === 'background' ? '书架背景' :
@@ -3480,7 +3482,9 @@ struct Index {
         }
         .width('100%')
 
-        if (this.utilityPage === 'split') {
+        if (this.utilityPage === 'sources') {
+          SourceManager().width('100%').height('74%')
+        } else if (this.utilityPage === 'split') {
           this.SplitPanel()
         } else if (this.utilityPage === 'groups') {
           Scroll() {

@@ -58,8 +58,10 @@ export class SimpleHtml {
     stack.push(root);
     const tokenPattern = /<(script|style|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>|<!--[\s\S]*?-->|<![^>]*>|<[^>]+>|[^<]+/gi;
     const tokens = html.match(tokenPattern) ?? new Array<string>();
+    if (tokens.length > 400000) throw new Error('页面内容过多');
     const voidTags = new Set<string>(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
     tokens.forEach((token: string): void => {
+      if (stack.length > 256) throw new Error('页面嵌套过深');
       const rawText = token.match(/^<(script|style|textarea)\b([^>]*)>([\s\S]*?)<\/\1\s*>$/i);
       if (rawText !== null) {
         const parent = stack[stack.length - 1];
@@ -146,6 +148,9 @@ export class SimpleHtml {
             node.children.forEach((child: HtmlNode): void => {
               candidates.push(child);
             });
+          } else if (step.combinator === '+') {
+            const following = SimpleHtml.followingSiblings(node).find((v: HtmlNode): boolean => v.tag !== '#text' && !!v.tag);
+            if (following) candidates.push(following);
           } else if (step.combinator === '~') {
             SimpleHtml.followingSiblings(node).forEach((sibling: HtmlNode): void => {
               candidates.push(sibling);
@@ -184,6 +189,8 @@ export class SimpleHtml {
       return `${origin}${target}`;
     }
     const cleanBase = baseUrl.split('#')[0].split('?')[0];
+    if (target.startsWith('?')) return cleanBase + target;
+    if (target.startsWith('#')) return baseUrl.split('#')[0] + target;
     const baseDirectory = cleanBase.endsWith('/') ? cleanBase : cleanBase.substring(0, cleanBase.lastIndexOf('/') + 1);
     const parts = `${baseDirectory}${target}`.split('/');
     const normalized = new Array<string>();
@@ -229,7 +236,7 @@ export class SimpleHtml {
       } else if (character === ']' || character === ')') {
         depth--;
       }
-      if (depth === 0 && (character === '>' || character === '~')) {
+      if (depth === 0 && (character === '>' || character === '~' || character === '+')) {
         flush();
         pending = character;
         continue;
@@ -265,13 +272,21 @@ export class SimpleHtml {
       }
       simple = simple.replace(nthMatch[0], '');
     }
-    const attributePattern = /\[([^\]=]+)(?:=["']?([^\]"']*)["']?)?\]/g;
+    const contains = simple.match(/:contains\(([^)]*)\)/i);
+    if (contains) {
+      const wanted = contains[1].replace(/^['"]|['"]$/g, '').toLowerCase();
+      if (!node.text().toLowerCase().includes(wanted)) return false;
+      simple = simple.replace(contains[0],'');
+    }
+    const attributePattern = /\[([\w:-]+)(?:(\*=|\^=|\$=|=)["']?([^\]"']*)["']?)?\]/g;
     let attributeMatch: RegExpExecArray | null = attributePattern.exec(simple);
     while (attributeMatch !== null) {
       const actual = node.attr(attributeMatch[1]);
-      if (actual.length === 0 || (attributeMatch[2] !== undefined && actual !== attributeMatch[2])) {
-        return false;
-      }
+      const value = attributeMatch[3];
+      const op = attributeMatch[2];
+      if (!node.attributes.has(attributeMatch[1].toLowerCase()) || (op === '=' && actual !== value) ||
+        (op === '*=' && !actual.includes(value)) || (op === '^=' && !actual.startsWith(value)) ||
+        (op === '$=' && !actual.endsWith(value))) return false;
       attributeMatch = attributePattern.exec(simple);
     }
     simple = simple.replace(attributePattern, '');
@@ -355,13 +370,7 @@ export class SimpleHtml {
   }
 
   private static unique(values: Array<HtmlNode>): Array<HtmlNode> {
-    const output = new Array<HtmlNode>();
-    values.forEach((value: HtmlNode): void => {
-      if (output.indexOf(value) < 0) {
-        output.push(value);
-      }
-    });
-    return output;
+    return Array.from(new Set<HtmlNode>(values));
   }
 
   private static splitOutside(source: string, delimiter: string): Array<string> {

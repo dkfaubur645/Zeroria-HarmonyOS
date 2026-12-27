@@ -37,6 +37,7 @@ const storage = new Map();
 global.AppStorage = { get: (k) => storage.get(k), setOrCreate: (k, v) => storage.set(k, v) };
 const mockPrefs = new Map();
 const kits = {
+  '@kit.CryptoArchitectureKit': require('./qa/runtime.cjs').kits['@kit.CryptoArchitectureKit'],
   '@kit.AssetStoreKit': {
     asset: {
       Tag: { ALIAS: 1, SECRET: 2, RETURN_TYPE: 3, ACCESSIBILITY: 4, CONFLICT_RESOLUTION: 5 },

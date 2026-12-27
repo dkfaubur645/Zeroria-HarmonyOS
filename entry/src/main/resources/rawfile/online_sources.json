@@ -5,20 +5,40 @@
     "baseUrl": "https://fanqienovel.com/",
     "enabled": true,
     "comment": "默认公开章节，网页登录后对所有番茄小说生效，锁定和试读章节不收录",
-    "search": { "url": "https://novel.snssdk.com/api/novel/channel/homepage/search/search/v1/", "result": "ret_data", "minIntervalMillis": 550 },
-    "book": { "bookName": "h1", "author": ".author-name-text", "intro": ".page-abstract-content" },
-    "toc": { "item": ".chapter-item a.chapter-item-title" },
-    "chapter": { "title": "title", "content": "chapterData" },
-    "crawl": { "timeoutMillis": 15000, "minIntervalMillis": 650, "maxIntervalMillis": 1050, "maxRetries": 1, "concurrency": 2 }
+    "search": {
+      "url": "https://novel.snssdk.com/api/novel/channel/homepage/search/search/v1/",
+      "result": "ret_data",
+      "timeoutMillis": 9000,
+      "minIntervalMillis": 550
+    },
+    "book": {
+      "bookName": "h1",
+      "author": ".author-name-text, .info-author",
+      "intro": ".page-abstract-content, .info-abstract"
+    },
+    "toc": {
+      "item": "chapterListWithVolume"
+    },
+    "chapter": {
+      "title": "title",
+      "content": "chapterData"
+    },
+    "crawl": {
+      "timeoutMillis": 15000,
+      "minIntervalMillis": 650,
+      "maxIntervalMillis": 1050,
+      "maxRetries": 1,
+      "concurrency": 2
+    }
   },
   {
     "id": "xbiqugu",
     "name": "香书小说",
-    "baseUrl": "http://www.xbiqugu.la/",
+    "baseUrl": "http://www.ibiqugu.net/",
     "enabled": true,
     "comment": "默认书源",
     "search": {
-      "url": "http://www.xbiqugu.la/modules/article/waps.php",
+      "url": "http://www.ibiqugu.net/modules/article/waps.php",
       "method": "post",
       "data": {
         "searchkey": "%s"
@@ -56,7 +76,7 @@
     "name": "书海阁小说网",
     "baseUrl": "https://www.shuhaige.net/",
     "enabled": true,
-    "comment": "部分书源正文段落顺序错乱的书在这里可能正常；搜索爬取过快会丢包",
+    "comment": "搜索间隔至少 2 秒。站点有时会中断连接，遇到握手失败可稍后重试。",
     "search": {
       "url": "https://www.shuhaige.net/search.html",
       "method": "post",
@@ -72,7 +92,8 @@
       "latestChapter": "dd:nth-child(5) > a",
       "lastUpdateTime": "dd:nth-child(5) > span",
       "status": "dd:nth-child(3) > span:nth-child(2)",
-      "nextPage": "#pagelink > a:not(.pgroup):not(.ngroup)"
+      "nextPage": "#pagelink > a:not(.pgroup):not(.ngroup)",
+      "minIntervalMillis": 2000
     },
     "book": {
       "intro": "#intro > p:nth-child(1)"
@@ -167,49 +188,6 @@
       "maxIntervalMillis": 1600,
       "maxRetries": 2,
       "concurrency": 2
-    }
-  },
-  {
-    "id": "biqu22",
-    "name": "笔趣阁22",
-    "baseUrl": "https://www.22biqu.com/",
-    "enabled": false,
-    "comment": "原域名已失效，搜索接口返回404，暂时停用",
-    "search": {
-      "url": "https://www.22biqu.com/ss/",
-      "method": "post",
-      "data": {
-        "searchkey": "%s",
-        "Submit": "搜索"
-      },
-      "result": "body > div.container > div > div > ul > li",
-      "bookName": "span.s2 > a",
-      "author": "span.s4",
-      "category": "span.s1",
-      "latestChapter": "span.s3",
-      "lastUpdateTime": "span.s5"
-    },
-    "book": {
-      "latestChapter": "meta[property=\"og:novel:lastest_chapter_name\"]"
-    },
-    "toc": {
-      "item": "div:nth-child(4) > ul > li > a",
-      "nextPage": "#indexselect > option"
-    },
-    "chapter": {
-      "title": ".title",
-      "content": "#content",
-      "paragraphTagClosed": true,
-      "filterTxt": "\\(本章完\\)",
-      "filterTag": "script",
-      "nextPage": "#next_url"
-    },
-    "crawl": {
-      "timeoutMillis": 15000,
-      "minIntervalMillis": 500,
-      "maxIntervalMillis": 1200,
-      "maxRetries": 2,
-      "concurrency": 4
     }
   },
   {
@@ -347,7 +325,7 @@
     "name": "顶点小说",
     "baseUrl": "https://www.wxsy.net/",
     "enabled": true,
-    "comment": "搜索、详情、章节有限流；已适配目录去伪项与 Base64 正文",
+    "comment": "原域名曾暂停解析。已保留原书源，可以手动复测，恢复前建议选择其他书源。",
     "search": {
       "url": "https://www.wxsy.net/search.html",
       "method": "post",
@@ -383,7 +361,8 @@
       "maxIntervalMillis": 2200,
       "maxRetries": 2,
       "concurrency": 1
-    }
+    },
+    "mayRequireVerification": true
   },
   {
     "id": "biquge365",
@@ -430,56 +409,11 @@
     }
   },
   {
-    "id": "ranwen8",
-    "name": "燃文小说网",
-    "baseUrl": "https://www.ranwen8.cc/",
-    "enabled": true,
-    "comment": "已适配 Base64 正文；站点限流时可改用内置浏览器在线阅读",
-    "search": {
-      "url": "https://www.ranwen8.cc/search.html",
-      "method": "post",
-      "data": {
-        "submit": "搜索",
-        "s": "%s"
-      },
-      "result": "body > div.padding > div > table > tbody > tr",
-      "bookName": "td:nth-child(1) > a",
-      "author": "td:nth-child(3)",
-      "latestChapter": "td:nth-child(2) > a",
-      "lastUpdateTime": "td:nth-child(4)"
-    },
-    "book": {
-      "url": "https://www.ranwen8.cc/book/(.*?)/",
-      "bookName": "meta[property=\"og:title\"]",
-      "author": "#info > h1 > small > a"
-    },
-    "toc": {
-      "url": "https://www.ranwen8.cc/book/%s/index_1.html",
-      "item": ".chapterlist > li > a",
-      "nextPage": ".input-group select > option"
-    },
-    "chapter": {
-      "title": "#jsnc_l > div > h1",
-      "content": "#htmlContent@java:base64.decode()",
-      "paragraphTagClosed": false,
-      "filterTxt": "首发：~小÷说◎网】，♂小÷说◎网】，",
-      "filterTag": "",
-      "nextPage": "#link-next"
-    },
-    "crawl": {
-      "timeoutMillis": 15000,
-      "minIntervalMillis": 800,
-      "maxIntervalMillis": 1600,
-      "maxRetries": 2,
-      "concurrency": 1
-    }
-  },
-  {
     "id": "tianxibook",
     "name": "新天禧小说",
-    "baseUrl": "https://www.tianxibook.com/",
+    "baseUrl": "https://www.xtxxs9.com/",
     "enabled": true,
-    "comment": "限流书源；下载过快会导致章节内容为空",
+    "comment": "书站和搜索服务使用不同域名，可能需要分别完成网页验证。",
     "search": {
       "url": "https://www.sososhu.com/?q=%s&site=xtxxs",
       "method": "get",
@@ -488,10 +422,10 @@
       "author": "dl > dt > span"
     },
     "book": {
-      "url": "https://www.tianxibook.com/book/(.*?)/"
+      "url": "https?://(?:www\\.)?xtxxs9\\.com/book/([^/?#]+)"
     },
     "toc": {
-      "url": "https://www.tianxibook.com/xiaoshuo/%s/",
+      "url": "https://www.xtxxs9.com/xiaoshuo/%s/",
       "item": "#content_1 > a",
       "nextPage": "#indexselect > option"
     },
@@ -509,14 +443,15 @@
       "maxIntervalMillis": 3000,
       "maxRetries": 2,
       "concurrency": 3
-    }
+    },
+    "mayRequireVerification": true
   },
   {
     "id": "zeroxs",
     "name": "零点小说",
     "baseUrl": "https://www.0xs.net/",
     "enabled": true,
-    "comment": "限流严重，过快会被替换为访问太频繁提示",
+    "comment": "使用电脑版页面，请求间隔约 30 秒。站点完整目录偶尔不可用，详情页可能仅提供最近更新试读。",
     "search": {
       "url": "https://www.0xs.net/search.html?kw=%s",
       "method": "get",
@@ -549,55 +484,18 @@
       "maxIntervalMillis": 33000,
       "maxRetries": 2,
       "concurrency": 1
-    }
-  },
-  {
-    "id": "laoyaoxs",
-    "name": "老幺小说网",
-    "baseUrl": "https://www.laoyaoxs.org/",
-    "enabled": true,
-    "comment": "限流书源；按 data-id 还原段落；同步上游 1–2 秒间隔，遇限流自动退避",
-    "search": {
-      "url": "https://www.laoyaoxs.org/search.php?key=%s",
-      "method": "get",
-      "result": ".result > ul > li",
-      "bookName": ".book_inf > h3 > a",
-      "author": ".book_inf > p.tags > span:nth-child(1) > a",
-      "latestChapter": ".book_inf > p:nth-child(3) > a",
-      "nextPage": ".result > div > span > a:not(.sl)"
     },
-    "book": {
-      "url": "https://www.laoyaoxs.org/info/(.*?).html",
-      "bookName": "body > div.main > div > div.left.w_860 > div:nth-child(1) > div.detail > h1"
-    },
-    "toc": {
-      "url": "https://www.laoyaoxs.org/list/%s/",
-      "item": "#chapters > a"
-    },
-    "chapter": {
-      "title": "#chapter-name > h2",
-      "content": "#txt@js:data-id",
-      "paragraphTagClosed": true,
-      "filterTxt": "",
-      "filterTag": ""
-    },
-    "crawl": {
-      "timeoutMillis": 18000,
-      "minIntervalMillis": 1000,
-      "maxIntervalMillis": 2000,
-      "maxRetries": 2,
-      "concurrency": 1
-    }
+    "browserProfile": "desktop"
   },
   {
     "id": "sudugu",
     "name": "速读谷",
-    "baseUrl": "https://www.sudugu.org/",
+    "baseUrl": "https://www.suduguu.com/",
     "needProxy": true,
     "enabled": true,
     "comment": "限流书源；全局代理环境可用，线程数保持 1",
     "search": {
-      "url": "https://www.sudugu.org/i/sor.aspx?key=%s",
+      "url": "https://www.suduguu.com/i/sor.aspx?key=%s",
       "method": "get",
       "result": ".container > div",
       "bookName": "div > h3 > a",
@@ -606,7 +504,7 @@
       "lastUpdateTime": "div > ul > li:nth-child(1) > i"
     },
     "book": {
-      "url": "https://www.sudugu.org/(.*?)/",
+      "url": "https://www.suduguu.com/(.*?)/",
       "bookName": ".item > div > h1 > a",
       "author": ".item > div > p:nth-child(3) > a",
       "intro": ".des.bb",
@@ -637,7 +535,7 @@
     "name": "小说虎",
     "baseUrl": "https://www.xiaoshuohu.com/",
     "enabled": true,
-    "comment": "不支持站内搜索，可粘贴详情页 URL 下载",
+    "comment": "仅支持粘贴详情页网址。站点可能要求网页验证。",
     "search": {
       "disabled": true,
       "url": "https://www.sososhu.com/?q=%s&site=xshbook",
@@ -665,7 +563,8 @@
       "maxIntervalMillis": 1600,
       "maxRetries": 2,
       "concurrency": 3
-    }
+    },
+    "mayRequireVerification": true
   },
   {
     "id": "ttkan",
@@ -708,25 +607,29 @@
     "name": "小说之家",
     "baseUrl": "https://xszj.org/",
     "enabled": true,
-    "comment": "不支持搜索，可粘贴详情页 URL 下载；章节可能限流",
+    "comment": "可粘贴详情页网址下载，支持分页目录和同章翻页。请留意站点的访问频率限制。",
     "search": {
       "disabled": true
     },
     "book": {
-      "url": "https://xszj.org/b/(\\d+)"
+      "url": "https://xszj\\.org/b/(\\d+)",
+      "bookName": "#main article h1",
+      "author": "meta[property=\"og:novel:author\"]",
+      "intro": "#sec-intro + p"
     },
     "toc": {
       "url": "https://xszj.org/b/%s/cs/1",
-      "item": "#content_1 > a",
-      "nextPage": "#indexselect > option"
+      "item": "#main section > ol > li > a[href*=\"/c/\"]",
+      "nextPage": "#main section > nav select > option[value*=\"/cs/\"]"
     },
     "chapter": {
-      "title": "#wrapper > article > h1",
+      "title": "article.reader > header h1",
       "content": "#booktxt",
       "paragraphTagClosed": true,
       "filterTag": "script",
-      "nextPage": "#wrapper > article > div.bottem1 > a:nth-child(3)",
-      "filterTxt": "\\(本章完\\)|小说之家为广大书友们提供好看的网络小说全文免费在线阅读，如果您喜欢本站，请分享给更多的书友们！|如果您觉得《.+》小说很精彩的话，请粘贴以下网址分享给您的好友，谢谢支持！|（本书网址：.*?）"
+      "nextPage": "article.reader > nav a.btn-primary[href*=\"?page=\"]",
+      "filterTxt": "\\(本章完\\)|小说之家为广大书友们提供好看的网络小说全文免费在线阅读，如果您喜欢本站，请分享给更多的书友们！|如果您觉得《.+》小说很精彩的话，请粘贴以下网址分享给您的好友，谢谢支持！|（本书网址：.*?）",
+      "sameChapterOnly": true
     },
     "crawl": {
       "timeoutMillis": 18000,
@@ -776,7 +679,8 @@
       "maxIntervalMillis": 5000,
       "maxRetries": 2,
       "concurrency": 1
-    }
+    },
+    "mayRequireVerification": true
   },
   {
     "id": "quanben5",
@@ -893,7 +797,8 @@
       "maxIntervalMillis": 5000,
       "maxRetries": 2,
       "concurrency": 1
-    }
+    },
+    "mayRequireVerification": true
   },
   {
     "id": "xhytd",
@@ -964,7 +869,8 @@
       "maxIntervalMillis": 5000,
       "maxRetries": 2,
       "concurrency": 1
-    }
+    },
+    "mayRequireVerification": true
   },
   {
     "id": "dongtanxs",
@@ -998,6 +904,403 @@
       "maxIntervalMillis": 5000,
       "maxRetries": 2,
       "concurrency": 1
+    }
+  },
+  {
+    "id": "d8zw",
+    "name": "第八中文网",
+    "baseUrl": "https://www.d8zw.com/",
+    "enabled": true,
+    "comment": "支持目录和同章分页。站点偶尔返回 502，详情、目录和正文每次最多等待 30 秒。",
+    "search": {
+      "url": "https://www.d8zw.com/search.php?q=%s",
+      "method": "get",
+      "result": ".box.hot dl",
+      "bookName": "dd > h3 > a",
+      "author": "dd.book_other > span",
+      "status": "dd.book_other:nth-of-type(3)",
+      "lastUpdateTime": "dd.book_other:nth-of-type(4)",
+      "stripTitlePrefix": true
+    },
+    "book": {
+      "url": "https?://(?:www\\.)?d8zw\\.com/(\\d+/\\d+)(?:/|$)",
+      "timeoutMillis": 30000
+    },
+    "toc": {
+      "url": "https://www.d8zw.com/%s/index_1.html",
+      "item": ".book_list2 > ul > li > a",
+      "nextPage": ".pagination li.page-item.active + li > a",
+      "timeoutMillis": 30000
+    },
+    "chapter": {
+      "title": "h1",
+      "content": "article.font_max",
+      "paragraphTagClosed": false,
+      "filterTxt": "正在手打中，请稍等片刻|内容更新后，请重新刷新页面，即可获取最新更新！|请记住本书首发域名|天才一秒记住本站地址|第\\s*[(（]\\s*\\d+\\s*/\\s*\\d+\\s*[)）]\\s*页",
+      "filterTag": "script",
+      "timeoutMillis": 30000,
+      "nextPage": "#next1, a:contains(下一页), a:contains(继续阅读)",
+      "sameChapterOnly": true
+    },
+    "crawl": {
+      "timeoutMillis": 18000,
+      "minIntervalMillis": 500,
+      "maxIntervalMillis": 1200,
+      "maxRetries": 2,
+      "concurrency": 2
+    }
+  },
+  {
+    "id": "bqg52",
+    "name": "笔趣阁52",
+    "baseUrl": "https://www.52bqg.com/",
+    "enabled": true,
+    "comment": "目录链接由 read_tz 生成，正文分段编码，脚本指定下一页",
+    "search": {
+      "url": "https://www.52bqg.com/search.html",
+      "method": "post",
+      "data": {
+        "s": "%s"
+      },
+      "result": "ul.txt-list > li",
+      "bookName": "span.s2 > a",
+      "author": "span.s3 > a",
+      "category": "span.s1",
+      "latestChapter": "span.s4 > a",
+      "lastUpdateTime": "span.s5"
+    },
+    "book": {
+      "url": "https?://(?:www\\.)?52bqg\\.com/book_(\\d+)(?:/|$)"
+    },
+    "toc": {
+      "url": "https://www.52bqg.com/book_%s/index_1.html",
+      "list": "ul.section-list",
+      "item": "ul.section-list > li > a",
+      "nextPage": "select > option",
+      "baseUri": "https://www.52bqg.com/book_%s/"
+    },
+    "chapter": {
+      "title": "div.word_read > h3",
+      "content": "div.word_read@java:writelnBase64",
+      "paragraphTagClosed": true,
+      "filterTxt": "请勿开启浏览器阅读模式，否则将导致章节内容缺失及无法阅读下一章。|\\(本章完\\)",
+      "filterTag": "script",
+      "nextPage": "a.kafekhf, a:contains(下一页)",
+      "nextPageInJs": "keyboardRight",
+      "sameChapterOnly": true
+    },
+    "crawl": {
+      "timeoutMillis": 18000,
+      "minIntervalMillis": 800,
+      "maxIntervalMillis": 1500,
+      "maxRetries": 2,
+      "concurrency": 4
+    }
+  },
+  {
+    "id": "snxsw",
+    "name": "少年小说网",
+    "baseUrl": "https://www.snxsw.com/",
+    "enabled": true,
+    "comment": "搜索间隔约 20 秒，目录分页倒序，正文分段编码",
+    "search": {
+      "url": "https://www.snxsw.com/search.html",
+      "method": "post",
+      "data": {
+        "submit": "搜索",
+        "s": "%s"
+      },
+      "result": "ul.txt-list > li",
+      "bookName": "span.s2 > a",
+      "author": "span.s3 > a",
+      "category": "span.s1",
+      "latestChapter": "span.s4 > a",
+      "lastUpdateTime": "span.s5",
+      "minIntervalMillis": 20000,
+      "timeoutMillis": 60000
+    },
+    "book": {
+      "url": "https?://(?:www\\.)?snxsw\\.com/book/(\\d+)(?:/|$)"
+    },
+    "toc": {
+      "url": "https://www.snxsw.com/index/%s/1/",
+      "list": "ul.section-list",
+      "item": "ul.section-list > li > a",
+      "nextPage": "select > option",
+      "isDesc": true,
+      "baseUri": "https://www.snxsw.com/book_%s/"
+    },
+    "chapter": {
+      "title": "div.word_read > h3",
+      "content": "div.word_read@java:writelnBase64",
+      "paragraphTagClosed": true,
+      "filterTxt": "请勿开启浏览器阅读模式，否则将导致章节内容缺失及无法阅读下一章。|\\(本章完\\)",
+      "filterTag": "script",
+      "nextPage": "div.read_btn > a:contains(下一章), a:contains(下一页)",
+      "sameChapterOnly": true
+    },
+    "crawl": {
+      "timeoutMillis": 18000,
+      "minIntervalMillis": 400,
+      "maxIntervalMillis": 1000,
+      "maxRetries": 2,
+      "concurrency": 3
+    }
+  },
+  {
+    "id": "xbiqugeinfo",
+    "name": "新笔趣阁小说网",
+    "baseUrl": "https://www.xbiquge.info/",
+    "enabled": true,
+    "comment": "支持目录和同章分页。站点偶尔返回 502，详情、目录和正文每次最多等待 30 秒。",
+    "search": {
+      "url": "https://www.xbiquge.info/search.php?q=%s",
+      "method": "get",
+      "result": ".box.hot dl",
+      "bookName": "dd > h3 > a",
+      "author": "dd.book_other > span",
+      "status": "dd.book_other:nth-of-type(3)",
+      "lastUpdateTime": "dd.book_other:nth-of-type(4)",
+      "stripTitlePrefix": true
+    },
+    "book": {
+      "url": "https?://(?:www\\.)?xbiquge\\.info/(\\d+/\\d+)(?:/|$)",
+      "timeoutMillis": 30000
+    },
+    "toc": {
+      "url": "https://www.xbiquge.info/%s/index_1.html",
+      "item": ".book_list2 > ul > li > a",
+      "nextPage": ".pagination li.page-item.active + li > a",
+      "timeoutMillis": 30000
+    },
+    "chapter": {
+      "title": "h1",
+      "content": "article.font_max",
+      "paragraphTagClosed": false,
+      "filterTxt": "正在手打中，请稍等片刻|内容更新后，请重新刷新页面，即可获取最新更新！|请记住本书首发域名|天才一秒记住本站地址|第\\s*[(（]\\s*\\d+\\s*/\\s*\\d+\\s*[)）]\\s*页",
+      "filterTag": "script",
+      "nextPage": "#next1, a:contains(下一页), a:contains(继续阅读)",
+      "sameChapterOnly": true,
+      "timeoutMillis": 30000
+    },
+    "crawl": {
+      "timeoutMillis": 18000,
+      "minIntervalMillis": 400,
+      "maxIntervalMillis": 1000,
+      "maxRetries": 2,
+      "concurrency": 2
+    }
+  },
+  {
+    "id": "bqginfo",
+    "name": "笔趣阁info",
+    "baseUrl": "https://www.bqg.info/",
+    "enabled": true,
+    "comment": "搜索仅返回书名和链接，从详情页补充作者和最新章节",
+    "search": {
+      "url": "https://www.bqg.info/search/?searchkey=%s",
+      "method": "get",
+      "result": "div.book-coverlist",
+      "bookName": "h4 a"
+    },
+    "book": {
+      "url": "https?://(?:www\\.)?bqg\\.info/book/(\\d+)(?:/|$)",
+      "intro": "#bookIntro",
+      "latestChapter": "dl#newlist > dd:last-of-type > a"
+    },
+    "toc": {
+      "item": "dl#newlist > dd > a"
+    },
+    "chapter": {
+      "title": "h1.readTitle",
+      "content": "#booktxt",
+      "paragraphTagClosed": true,
+      "filterTxt": "\\[笔趣阁信息\\].*?超级好记！|本章未完，请点击下一页继续阅读|\\(本章完\\)|𝙱Ⓠ🅖.𝙄nf🅞",
+      "filterTag": "script",
+      "nextPage": "#linkNext, a:contains(下一页)",
+      "sameChapterOnly": true
+    },
+    "crawl": {
+      "timeoutMillis": 18000,
+      "minIntervalMillis": 600,
+      "maxIntervalMillis": 1200,
+      "maxRetries": 2,
+      "concurrency": 4
+    }
+  },
+  {
+    "id": "fsshu",
+    "name": "笔趣屋",
+    "baseUrl": "https://www.fsshu.com/",
+    "enabled": true,
+    "needProxy": true,
+    "comment": "需代理，目录及正文分页",
+    "search": {
+      "url": "https://www.fsshu.com/search.php?q=%s",
+      "method": "get",
+      "result": ".box.hot dl",
+      "bookName": "dd > h3 > a",
+      "author": "dd.book_other > span",
+      "latestChapter": "dd.book_other a",
+      "stripTitlePrefix": true
+    },
+    "book": {
+      "url": "https?://(?:www\\.)?fsshu\\.com/biquge/(\\d+[_/]\\d+)(?:/|$)"
+    },
+    "toc": {
+      "url": "https://www.fsshu.com/biquge/%s/index_1.html",
+      "baseUri": "https://www.fsshu.com/biquge/%s/",
+      "item": ".book_list2 > ul > li > a",
+      "nextPage": ".pagination li.page-item.active + li > a"
+    },
+    "chapter": {
+      "title": "h1",
+      "content": "article.font_max",
+      "paragraphTagClosed": false,
+      "filterTxt": "正在手打中，请稍等片刻|内容更新后，请重新刷新页面，即可获取最新更新！|第\\s*[(（]\\s*\\d+\\s*/\\s*\\d+\\s*[)）]\\s*页",
+      "filterTag": "script",
+      "nextPage": "#next1, a:contains(下一页), a:contains(继续阅读)",
+      "sameChapterOnly": true
+    },
+    "crawl": {
+      "timeoutMillis": 18000,
+      "minIntervalMillis": 400,
+      "maxIntervalMillis": 1000,
+      "maxRetries": 2,
+      "concurrency": 3
+    }
+  },
+  {
+    "id": "xbiqugecc",
+    "name": "笔趣阁中文网",
+    "baseUrl": "https://xbiquge.cc/",
+    "enabled": true,
+    "comment": "使用不带 www 的电脑版地址。部分章节暂未提供正文，请稍后重试或换源。",
+    "search": {
+      "url": "https://xbiquge.cc/search.html",
+      "method": "post",
+      "data": {
+        "submit": "搜索",
+        "s": "%s"
+      },
+      "result": "ul.txt-list > li",
+      "bookName": "span.s2 > a",
+      "author": "span.s3 > a",
+      "category": "span.s1",
+      "latestChapter": "span.s4 > a",
+      "lastUpdateTime": "span.s5"
+    },
+    "book": {
+      "url": "https?://(?:www\\.)?xbiquge\\.cc/book/(\\d+)(?:/|$)"
+    },
+    "toc": {
+      "url": "https://xbiquge.cc/book/%s/ml1.html",
+      "list": "ul.yanqing_list",
+      "item": "ul.yanqing_list > li > a",
+      "nextPage": "select > option",
+      "baseUri": "https://xbiquge.cc/book/%s/"
+    },
+    "chapter": {
+      "title": "h2.chapter-title",
+      "content": "div.info_dv1@java:writelnBase64",
+      "paragraphTagClosed": true,
+      "filterTxt": "请勿开启浏览器阅读模式，否则将导致章节内容缺失及无法阅读下一章。|\\(本章完\\)",
+      "filterTag": "script",
+      "nextPage": "div.read_btn > a:contains(下一章), a:contains(下一页)",
+      "sameChapterOnly": true
+    },
+    "crawl": {
+      "timeoutMillis": 25000,
+      "minIntervalMillis": 800,
+      "maxIntervalMillis": 1500,
+      "maxRetries": 2,
+      "concurrency": 2
+    },
+    "browserProfile": "desktop"
+  },
+  {
+    "id": "hetushu",
+    "name": "和图书",
+    "baseUrl": "https://www.hetushu.com/",
+    "enabled": true,
+    "mayRequireVerification": true,
+    "defaultSelected": false,
+    "comment": "站点可能要求网页验证，部分章节存在段落乱序风险，建议先试读核对。",
+    "search": {
+      "url": "https://www.hetushu.com/search/?keyword=%s",
+      "method": "get",
+      "result": "dl#body > dd",
+      "bookName": "h4 > a",
+      "author": "h4 > span"
+    },
+    "book": {
+      "bookName": ".book_info > h2",
+      "author": ".book_info > div:nth-child(3) > a",
+      "intro": ".book_info .intro",
+      "category": ".book_info > div:nth-of-type(2)",
+      "latestChapter": "dl#dir > dd:last-of-type > a",
+      "url": "https?://(?:www\\.)?hetushu\\.com/book/(\\d+)/index\\.html"
+    },
+    "toc": {
+      "item": "dl#dir > dd > a"
+    },
+    "chapter": {
+      "title": "h2.h2",
+      "content": "#content",
+      "paragraphTagClosed": true,
+      "filterTxt": "和图书|hetushu\\.com|\\(本章完\\)",
+      "filterTag": "var, q, dfn, kbd, cite, tt, acronym, big, code, u, s, samp, bdo, strike"
+    },
+    "crawl": {
+      "timeoutMillis": 120000,
+      "minIntervalMillis": 200,
+      "maxIntervalMillis": 600,
+      "maxRetries": 2,
+      "concurrency": 2
+    }
+  },
+  {
+    "id": "linovelib",
+    "name": "哔哩轻小说",
+    "baseUrl": "https://www.linovelib.com/",
+    "enabled": true,
+    "mayRequireVerification": true,
+    "defaultSelected": false,
+    "comment": "可能需要网页验证，受限时可用内置浏览器阅读",
+    "search": {
+      "url": "https://www.linovelib.com/S6/",
+      "method": "post",
+      "data": {
+        "searchkey": "%s"
+      },
+      "result": "div.search-result-list",
+      "bookName": "h2.tit > a",
+      "author": ".bookinfo a",
+      "timeoutMillis": 60000
+    },
+    "book": {
+      "url": "https?://(?:www\\.)?linovelib\\.com/novel/(\\d+)\\.html",
+      "timeoutMillis": 60000
+    },
+    "toc": {
+      "url": "https://www.linovelib.com/novel/%s/catalog",
+      "item": "ul.chapter-list > li > a",
+      "timeoutMillis": 90000
+    },
+    "chapter": {
+      "title": "h1",
+      "content": "#mlfy_main_text",
+      "paragraphTagClosed": true,
+      "filterTxt": "请勿开启浏览器阅读模式|\\(本章完\\)|哔哩轻小说",
+      "filterTag": "script",
+      "timeoutMillis": 90000
+    },
+    "crawl": {
+      "timeoutMillis": 18000,
+      "minIntervalMillis": 400,
+      "maxIntervalMillis": 1000,
+      "maxRetries": 2,
+      "concurrency": 2
     }
   }
 ]

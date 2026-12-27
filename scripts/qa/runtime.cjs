@@ -23,6 +23,8 @@ const fileIo = {
   fsyncSync:fs.fsyncSync, closeSync:f=>fs.closeSync(f.fd??f),statSync:p=>typeof p==='number'?fs.fstatSync(p):fs.statSync(p),
   listFileSync:fs.readdirSync,copyFileSync:fs.copyFileSync,renameSync:fs.renameSync,unlinkSync:fs.unlinkSync,rmdirSync:fs.rmdirSync
 };
+const app = new Map();
+global.AppStorage ??= {get:k=>app.get(k),setOrCreate:(k,v)=>app.set(k,v)};
 const store = new Map();
 const alias=q=>Buffer.from(q.get(1)).toString();
 const asset={
