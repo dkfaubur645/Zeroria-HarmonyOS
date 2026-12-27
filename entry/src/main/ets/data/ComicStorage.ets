@@ -13,7 +13,15 @@ export class ComicSpace {
   pages: number = 0;
 }
 
+class CachedPage {
+  name: string = '';
+  size: number = 0;
+  time: number = 0;
+}
+
 export class ComicStorage {
+  private static checks: Map<string,number> = new Map<string,number>();
+  private static readonly BUDGET: number = 256 * 1024 * 1024;
   private cache: string;
   private saved: string;
   private context: common.UIAbilityContext;
@@ -59,9 +67,42 @@ export class ComicStorage {
       } finally { fs.closeSync(f); }
       await ComicArchive.dimensions(temp);
       fs.renameSync(temp,file);
+      if (!offline) this.prune(file,data.length);
       return file;
     } finally {
       if (fs.accessSync(temp)) fs.unlinkSync(temp);
+    }
+  }
+
+  // Never count or evict an explicit offline copy or an imported book.
+  private prune(current: string,bytes: number): void {
+    const pending = (ComicStorage.checks.get(this.cache) ?? ComicStorage.BUDGET) + bytes;
+    if (pending < 4 * 1024 * 1024) { ComicStorage.checks.set(this.cache,pending); return; }
+    ComicStorage.checks.set(this.cache,0);
+    const all: CachedPage[] = [];
+    let total = 0;
+    for (const site of ComicStorage.SOURCES) {
+      const root = this.directory(site,false);
+      try {
+        if (!fs.accessSync(root) || fs.lstatSync(root).isSymbolicLink()) continue;
+        for (const file of fs.listFileSync(root)) {
+          if (!/^[0-9a-f]{64}\.img$/.test(file)) continue;
+          const info = new CachedPage();
+          info.name = root + '/' + file;
+          const stat = fs.lstatSync(info.name);
+          if (!stat.isFile()) continue;
+          info.size = stat.size;
+          info.time = stat.mtime;
+          total += info.size;
+          if (current !== info.name) all.push(info);
+        }
+      } catch (_) { /* another reader may have just cleared this directory */ }
+    }
+    if (total <= ComicStorage.BUDGET) return;
+    all.sort((a: CachedPage,b: CachedPage): number => a.time - b.time);
+    for (const info of all) {
+      if (total < ComicStorage.BUDGET * 0.9) return;
+      try { fs.unlinkSync(info.name); total -= info.size; } catch (_) { /* clean up on next pass */ }
     }
   }
 

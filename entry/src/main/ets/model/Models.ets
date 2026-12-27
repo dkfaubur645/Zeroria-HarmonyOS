@@ -1,3 +1,5 @@
+import type { ComicSubscription } from '../comic/Comics';
+
 export class TextPosition {
   offset: number = 0;
   bodyOffset: number = 0;
@@ -29,6 +31,8 @@ export class ChapterRecord {
 }
 
 export class ComicOptions {
+  rotation: number = 0;
+  keepAwake: boolean = false;
   mode: number = 0;
   rtl: boolean = false;
   quality: number = 1;
@@ -53,6 +57,7 @@ export class BookRecord {
   splitKeyword?: string;
   comicKind?: string;
   comicOptions?: ComicOptions;
+  subscription?: ComicSubscription;
   comicFingerprint?: string;
   comicOffset?: number;
   stableSource?: string;

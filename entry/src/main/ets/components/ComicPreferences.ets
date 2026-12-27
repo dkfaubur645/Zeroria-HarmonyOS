@@ -6,6 +6,7 @@ export struct ComicPreferences {
   done: () => void = () => {};
 
   private set(key: string, value: number): void {
+    if (key === 'rotation') this.options.rotation = value;
     if (key === 'mode') this.options.mode = value;
     if (key === 'quality') this.options.quality = value;
     if (key === 'gap') this.options.gap = [0,6,14][value];
@@ -32,6 +33,7 @@ export struct ComicPreferences {
     Row({space:12}) {
       Text(title).fontSize(15).layoutWeight(1).fontColor($r('app.color.ui_text_primary'))
       Toggle({type: ToggleType.Switch,isOn:checked}).onChange((v: boolean): void => {
+        if (key === 'keep') this.options.keepAwake = v;
         if (key === 'rtl') this.options.rtl = v;
         if (key === 'trim') this.options.trim = v;
         if (key === 'volume') this.options.volume = v;
@@ -54,6 +56,7 @@ export struct ComicPreferences {
           } else {
             this.toggle('从右向左阅读',this.options.rtl,'rtl')
           }
+          this.selector('屏幕方向',['跟随系统','竖屏','横屏'],this.options.rotation,'rotation')
           this.selector('画质',['省内存','标准','清晰'],this.options.quality,'quality')
           this.selector('页面间距',['紧贴','适中','宽松'],[0,6,14].indexOf(this.options.gap),'gap')
           Row() {
@@ -63,6 +66,7 @@ export struct ComicPreferences {
             Text(this.options.brightness + '%').fontSize(13).fontColor($r('app.color.ui_text_secondary'))
           }.width('100%')
           this.toggle('收窄白边',this.options.trim,'trim')
+          this.toggle('阅读时保持亮屏',this.options.keepAwake,'keep')
           this.toggle('音量键翻页',this.options.volume,'volume')
           Text('设置仅用于这本漫画。亮度只调整阅读画面。音量键翻页需要系统将按键传递给应用。')
             .fontSize(12).lineHeight(19).fontColor($r('app.color.ui_text_muted'))

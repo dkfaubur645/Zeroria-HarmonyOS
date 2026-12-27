@@ -1,3 +1,6 @@
+import { window } from '@kit.ArkUI';
+import { common } from '@kit.AbilityKit';
+import { ComicRows } from './ComicRows';
 import { KeyCode } from '@kit.InputKit';
 import { ComicPageImage, ComicResolver } from './ComicPageImage';
 import { ComicDisplay } from '../data/ComicDisplay';
@@ -5,10 +8,12 @@ import { ChapterRecord } from '../model/Models';
 
 @Component
 export struct ComicReader {
-  @Prop chapters: Array<ChapterRecord> = new Array<ChapterRecord>();
+  @Prop @Watch('refreshLayout') chapters: Array<ChapterRecord> = new Array<ChapterRecord>();
   @Link @Watch('onExternalIndexChanged') chapterIndex: number;
   @Prop @Watch('refreshLayout') readMode: number = 0;
   @Prop @Watch('refreshLayout') rtl: boolean = false;
+  @Prop @Watch('applyWindow') rotation: number = 0;
+  @Prop @Watch('applyWindow') keepAwake: boolean = false;
   @Prop gap: number = 6;
   @Prop lightLevel: number = 100;
   @Prop quality: number = 1;
@@ -22,6 +27,7 @@ export struct ComicReader {
   private visible: boolean = false;
   resolver?: ComicResolver;
   onReachEnd: () => void = () => {};
+  onPageReady: (item: ChapterRecord) => void = () => {};
   @Prop backgroundColorValue: string = '#121212';
   @Prop textColorValue: string = '#EAEAEA';
   @Prop safeTop: number = 44;
@@ -47,14 +53,60 @@ export struct ComicReader {
     catch (_) { /* next page decode will align the list */ }
   }
 
-  aboutToAppear(): void { this.visible = true; this.autoScroll(); }
+  private rows: ComicRows = new ComicRows();
+
+  private rowsChanged(): void {
+    this.rows.reset(this.chapters,this.readMode === 2,this.rtl && this.readMode !== 1);
+  }
+  private stage?: window.Window;
+  private priorRotation: window.Orientation = window.Orientation.UNSPECIFIED;
+  private priorAwake: boolean = false;
+  private adjustedRotation: boolean = false;
+  private adjustedAwake: boolean = false;
+
+  private async prepareWindow(): Promise<void> {
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const stage = await window.getLastWindow(ctx);
+      if (!this.visible) return;
+      this.stage = stage;
+      this.priorAwake = stage.getWindowProperties().isKeepScreenOn;
+      this.priorRotation = stage.getPreferredOrientation();
+      this.applyWindow();
+    } catch (_) { /* multi-window devices can disallow orientation changes */ }
+  }
+
+  private applyWindow(): void {
+    const stage = this.stage;
+    if (!stage) return;
+    const rotation = this.visible && this.rotation ? this.rotation as window.Orientation : this.priorRotation;
+    const awake = this.priorAwake || (this.visible && this.keepAwake);
+    if (this.adjustedRotation || rotation !== this.priorRotation) {
+      this.adjustedRotation = rotation !== this.priorRotation;
+      stage.setPreferredOrientation(rotation).catch(() => {});
+    }
+    if (this.adjustedAwake || awake !== this.priorAwake) {
+      this.adjustedAwake = awake !== this.priorAwake;
+      stage.setWindowKeepScreenOn(awake).catch(() => {});
+    }
+  }
+
+  aboutToAppear(): void {
+    this.visible = true;
+    this.rowsChanged();
+    this.autoScroll();
+    this.prepareWindow();
+  }
   aboutToDisappear(): void {
     this.visible = false;
+    this.applyWindow();
+    this.stage = undefined;
     if (this.timer >= 0) clearInterval(this.timer);
     this.timer = -1;
   }
 
   private refreshLayout(): void {
+    this.rowsChanged();
     this.anchored = true;
     this.autoScroll();
     this.resetZoom();
@@ -155,7 +207,7 @@ export struct ComicReader {
     if (chapter.content.startsWith('image:') || chapter.remoteKey) {
       Stack({ alignContent: Alignment.Center }) {
         ComicPageImage({chapter:chapter,fullHeight:fullHeight,trim:this.trim,quality:this.quality,
-          backdrop:this.backgroundColorValue,foreground:this.textColorValue,resolver:this.resolver,ready: (): void => this.alignList()})
+          backdrop:this.backgroundColorValue,foreground:this.textColorValue,resolver:this.resolver,ready: (): void => { this.alignList(); this.onPageReady(chapter); }})
           .scale({ x: fullHeight ? this.zoomScale : 1, y: fullHeight ? this.zoomScale : 1 })
           .translate({ x: fullHeight ? this.offsetX : 0, y: fullHeight ? this.offsetY : 0 })
       }
@@ -248,12 +300,12 @@ export struct ComicReader {
     Stack({ alignContent: Alignment.BottomEnd }) {
       if (this.readMode === 1) {
         List({ scroller: this.listScroller, initialIndex: this.chapterIndex, space: this.gap }) {
-          ForEach(this.chapters, (chapter: ChapterRecord, index: number) => {
+          LazyForEach(this.rows, (chapter: ChapterRecord, index: number) => {
             ListItem() {
               this.ComicPageItem(chapter, false)
             }
             .width('100%')
-          }, (chapter: ChapterRecord, index: number): string => `comic_v_${index}_${chapter.title}`)
+          }, (chapter: ChapterRecord, index: number): string => `comic_v_${index}_${chapter.remoteKey || chapter.title}`)
         }
         .width('100%')
         .height('100%')
@@ -268,13 +320,13 @@ export struct ComicReader {
         })
       } else {
         Swiper(this.swiperController) {
-          ForEach(this.chapters.filter((c: ChapterRecord,i: number): boolean => this.readMode !== 2 || i % 2 === 0),
+          LazyForEach(this.rows,
             (chapter: ChapterRecord, index: number) => {
               Stack() {
                 if (this.readMode === 2) { this.pair(this.firstPage(index)) }
                 else { this.ComicPageItem(this.chapters[this.firstPage(index)], true) }
               }.width('100%').height('100%')
-            }, (c: ChapterRecord, index: number): string => this.readMode + '_' + this.rtl + '_' + index + '_' + c.title)
+            }, (c: ChapterRecord, index: number): string => this.readMode + '_' + this.rtl + '_' + index + '_' + (c.remoteKey || c.title))
         }
         .index(this.currentSpread())
         .cachedCount(1)

@@ -36,9 +36,11 @@ export class BackupService {
     document.bookshelfGridMode = snapshot.bookshelfGridMode;
     document.bookshelfSortMode = snapshot.bookshelfSortMode;
     document.userName = snapshot.userName;
-    document.bookmarks = snapshot.bookmarks;
-    document.notes = snapshot.notes;
-    snapshot.books.forEach((book: BookRecord) => {
+    const local = snapshot.books.filter((b: BookRecord): boolean => b.fileType !== 'remote-manga' && !b.subscription);
+    const include = new Set<string>(local.map((b: BookRecord): string => b.id));
+    document.bookmarks = snapshot.bookmarks.filter((m: BookmarkRecord): boolean => include.has(m.bookId));
+    document.notes = snapshot.notes.filter((n: NoteRecord): boolean => include.has(n.bookId));
+    local.forEach((book: BookRecord) => {
       const item = new BackupBookRecord();
       item.book = BackupService.copyBook(book);
       item.book.syncId = book.syncId;

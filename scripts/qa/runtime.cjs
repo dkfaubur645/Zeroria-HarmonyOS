@@ -34,10 +34,10 @@ const asset={
   addSync:q=>store.set(alias(q),q),removeSync:q=>store.delete(alias(q))
 };
 const kits={
-  '@kit.AbilityKit':{},'@kit.ArkData':{},'@kit.ArkWeb':{},'@kit.NetworkKit':{},'@kit.ImageKit':{},
+  '@kit.NotificationKit':{},'@kit.AbilityKit':{},'@kit.ArkData':{},'@kit.ArkWeb':{},'@kit.NetworkKit':{},'@kit.ImageKit':{},
   '@kit.BasicServicesKit':{},'@kit.BackgroundTasksKit':{},'@kit.AssetStoreKit':{asset},
   '@kit.CoreFileKit': {fileIo,statfs:{getFreeSizeSync:()=>2**38},hash:{hash:async p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex')}},
-  '@kit.ArkTS':{util:{TextDecoder:{create:enc=>({decodeToString:b=>new TextDecoder(enc).decode(b)})},
+  '@kit.ArkTS':{url:{URL:{parseURL:(s,b)=>new URL(s,b)}},util:{TextDecoder:{create:enc=>({decodeToString:b=>new TextDecoder(enc).decode(b)})},
     TextEncoder:class{ encodeInto(s){return new TextEncoder().encode(s)} },
     Base64Helper:class{ decodeSync(s){return Buffer.from(s,'base64')} encodeToStringSync(b){return Buffer.from(b).toString('base64')} },
     generateRandomUUID:()=>crypto.randomUUID()}},

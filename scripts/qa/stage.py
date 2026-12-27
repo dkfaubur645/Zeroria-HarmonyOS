@@ -38,6 +38,10 @@ for f in Path(__file__).parent.glob('*.ets'):
     if f.name.endswith('.test.ets'):
         shutil.copy2(f,DEST/'entry/src/ohosTest/ets/test/Ability.test.ets')
     else: shutil.copy2(f,d/f.name)
+hub=ets/'pages/ComicHub.ets'
+hub.write_text("import { ComicFixture } from '../qa/ComicFixture';\n" + hub.read_text().replace(
+    'new ComicService(this.context())',
+    "new ComicService(this.context(),AppStorage.get<boolean>('qaComicFixtures') ? new ComicFixture(this.context()) : undefined)"))
 shutil.copy2(ROOT/'scripts/fixtures/cloud.json', DEST/'entry/src/main/resources/rawfile/qa-cloud.json')
 comic_fixtures.generate(DEST/'entry/src/main/resources/rawfile')
 cases=json.loads((ROOT/'scripts/fixtures/browser-profile.json').read_text())

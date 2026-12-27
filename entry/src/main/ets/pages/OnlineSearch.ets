@@ -826,7 +826,12 @@ export struct OnlineSearch {
 
   build(){
     Column({space:12}){
-      Text('发现').fontSize(19).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary')).margin({top:10})
+      Row() {
+        Text('发现').fontSize(22).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary'))
+        Blank()
+        Text('发现漫画  ›').fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.accent()).height(42)
+          .onClick(() => { this.getUIContext().getRouter().pushUrl({url:'pages/ComicHub'}); })
+      }.width('100%').padding({left:20,right:20,top:4})
       Stack({alignContent:Alignment.Start}){
         Row().width('50%').height(34).borderRadius(17).backgroundColor($r('app.color.ui_surface'))
           .translate({x:this.web?'100%':'0%'})

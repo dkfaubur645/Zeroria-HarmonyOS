@@ -1,3 +1,4 @@
+import { ComicUpdates } from '../comic/ComicUpdates';
 import { SourceHealth } from '../data/SourceHealth';
 import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -127,6 +128,7 @@ export default class EntryAbility extends UIAbility {
     this.updateReaderTopInset();
     this.updateColorMode(this.context.config);
     SourceHealth.foreground(this.context);
+    ComicUpdates.foreground(this.context);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onForeground');
   }
 

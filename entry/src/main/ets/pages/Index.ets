@@ -321,6 +321,11 @@ struct Index {
   private fileActions(): void {
     const book = this.selectedBook();
     if (!book) return;
+    if (book.subscription) {
+      this.closeUtility();
+      this.openBook(book);
+      return;
+    }
     const comic = ShelfService.comic(book);
     const actions = [ '导出原文件' ];
     if (!comic) actions.push('导出 TXT','导出 EPUB','导出 Markdown 笔记');
@@ -427,6 +432,14 @@ struct Index {
     return this.books.slice().sort((a:BookRecord,b:BookRecord)=>(b.lastReadAt ?? b.updatedAt)-(a.lastReadAt ?? a.updatedAt))[0] ?? new BookRecord()
   }
   private cover(book:BookRecord):string {
+    if (book.subscription && book.stableSource) {
+      const w = book.subscription.work;
+      if (!w.cover) return '';
+      try {
+        const cached = new ComicStorage(this.context()).find(w.source,book.stableSource + ':cover:' + w.cover);
+        return cached ? 'file://' + cached : '';
+      } catch (_) { return ''; }
+    }
     if(book.coverPath && book.coverPath.startsWith(this.context().filesDir+'/')) return 'file://'+book.coverPath
     return this.db?.getSync(coverKey(book.title,book.author),'') as string ?? ''
   }
@@ -1570,7 +1583,17 @@ struct Index {
     }
   }
 
+  private comicHub(key: string = '',route: string = ''): void {
+    this.getUIContext().getRouter().pushUrl({url:'pages/ComicHub',params:{key:key,route:route}})
+      .catch(() => { promptAction.showToast({ message:'漫画页面打开失败，请重试' }); });
+  }
+
   private openBook(book: BookRecord): void {
+    if (book.fileType === 'remote-manga') {
+      if (book.subscription && book.stableSource) this.comicHub(book.stableSource);
+      else promptAction.showToast({message:'请在漫画源管理中重新连接原来源'});
+      return;
+    }
     const loaded = LibraryStore.loadChapters(book);
     if (loaded.length === 0) {
       promptAction.showToast({ message: '没有可读取的章节' });
@@ -2860,7 +2883,7 @@ struct Index {
   }
 
   private recordSyncDeletion(type: string, syncId: string): void {
-    if (syncId === undefined || syncId.length === 0) {
+    if (syncId === undefined || syncId.length === 0 || syncId.startsWith('private-')) {
       return;
     }
     const existing = this.snapshot.syncTombstones.find((item: SyncTombstoneRecord): boolean =>
@@ -2940,6 +2963,9 @@ struct Index {
       if (this.comics && !this.selecting) {
         Scroll() {
           Row({ space: 14 }) {
+            Text('搜漫画').height(40).fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.accent())
+              .onClick(() => this.comicHub())
+            Text('追更').height(40).fontSize(14).fontColor(this.accent()).onClick(() => this.comicHub('','center'))
             ForEach(['全部类型','漫画','插画','收藏','浏览历史'], (label: string) => {
               Text(label).height(40).fontSize(14)
                 .fontColor(label === this.section().filter ? this.accent() : $r('app.color.ui_text_muted'))
@@ -4137,10 +4163,10 @@ struct Index {
                 })
               Button('移动').layoutWeight(1).height(40).fontColor(this.accent()).backgroundColor($r('app.color.ui_surface_button'))
                 .onClick(() => { this.selectedIds = [this.selectedBookId]; this.shelfAction('move'); })
-              Button('文件').layoutWeight(1).height(40).fontColor(this.accent()).backgroundColor($r('app.color.ui_surface_button'))
+              Button(this.selectedBook()?.subscription ? '详情' : '文件').layoutWeight(1).height(40).fontColor(this.accent()).backgroundColor($r('app.color.ui_surface_button'))
                 .onClick(() => this.fileActions())
             }.margin({ top: 10 })
-            if (this.comics) {
+            if (this.comics && !this.selectedBook()?.subscription) {
               Button(this.snapshot.books.find((b: BookRecord): boolean => b.id === this.selectedBookId)?.favorite ?
                 '取消收藏' : '加入收藏').width('100%').height(42).margin({top:10})
                 .onClick(() => { this.toggleComicFavorite(this.selectedBookId); this.closeUtility(); })
@@ -4624,6 +4650,7 @@ struct Index {
             chapters: this.chapters,
             chapterIndex: $chapterIndex,
             readMode: this.comicOptions.mode, rtl: this.comicOptions.rtl, quality: this.comicOptions.quality,
+            rotation:this.comicOptions.rotation,keepAwake:this.comicOptions.keepAwake,
             gap: this.comicOptions.gap, trim: this.comicOptions.trim, lightLevel: this.comicOptions.brightness,
             volume: this.comicOptions.volume, speed: this.comicOptions.speed,
             paused: this.readerControlsVisible || this.showCatalog || this.showSettings,

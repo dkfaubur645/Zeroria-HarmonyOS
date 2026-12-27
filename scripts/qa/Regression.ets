@@ -14,6 +14,7 @@ import { common, Want } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { FaultLogger, hilog } from '@kit.PerformanceAnalysisKit';
 import { http } from '@kit.NetworkKit';
+import { window } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { BookRecord, BookmarkRecord, NoteRecord, ChapterRecord, LibrarySnapshot, SyncTombstoneRecord } from '../model/Models';
 import { LibraryStore } from '../data/LibraryStore';
@@ -22,6 +23,14 @@ import { OnlineBookExporter } from '../data/OnlineBookExporter';
 import { BookImporter } from '../parser/BookImporter';
 import { ComicArchive } from '../parser/ComicArchive';
 import { EpubParser } from '../parser/EpubParser';
+
+import { ComicLibrary } from '../comic/ComicLibrary';
+import { ComicFixture } from './ComicFixture';
+import { Pixiv } from '../comic/Pixiv';
+import { MangaDex } from '../comic/MangaDex';
+import { ComicMetadata } from '../comic/ComicMetadata';
+import { ComicQuery, comicError } from '../comic/Comics';
+import { ComicTransport } from '../comic/ComicTransport';
 
 class BrowserCase {
   api: number = 0;
@@ -46,6 +55,44 @@ export class Regression {
       LibraryStore.commit(ctx,sample,'fixture');
       Regression.report('change','revision=' + sample.revision);
     }
+    if (want.parameters?.parity === 'fixture' || want.parameters?.parity === 'live') {
+      AppStorage.setOrCreate<boolean>('qaComicFixtures',want.parameters?.parity === 'fixture');
+      Regression.report('comicTransport',want.parameters?.parity === 'fixture' ? 'fixture' : 'live');
+    }
+    if (want.parameters?.parity === 'rotate' || want.parameters?.parity === 'upright') {
+      const requested = want.parameters?.parity === 'rotate' ? window.Orientation.LANDSCAPE : window.Orientation.UNSPECIFIED;
+      window.getLastWindow(ctx).then((w: window.Window) => w.setPreferredOrientation(requested))
+        .then(() => Regression.report('rotate','ok')).catch(() => Regression.report('rotate','restricted'));
+    }
+    if (want.parameters?.parity === 'cache') {
+      try {
+        const space = new ComicStorage(ctx).space();
+        const dir = ctx.cacheDir + '/qa_parity/comic-pages/mangadex';
+        const n = fs.accessSync(dir) ? fs.listFileSync(dir).length : 0;
+        Regression.report('cache','dex=' + n + ' bytes=' + space.find((s): boolean => s.source === 'mangadex')?.bytes);
+      } catch (_) { Regression.report('cache','empty'); }
+    }
+    if (want.parameters?.parity === 'visits') {
+      const lib = new ComicLibrary(ctx);
+      const p = lib.profile();
+      Regression.report('visits','collections=' + lib.all().length + ' history=' + p.history.length +
+        ' latest=' + p.history[0]?.work.source + ' page=' + p.history[0]?.page + ' first=' + p.sources[0].key +
+        ' queue=' + p.jobs[0]?.state + ' artists=' + p.artists.length);
+    }
+    if (want.parameters?.parity === 'queue') {
+      new ComicFixture(ctx).queue(ctx).then((v: string) => Regression.report('queue',v)).catch((error: Error) => {
+        const loc = error.stack?.match(/(?:ComicFixture|ComicQueue|ComicService|ComicLibrary)\.ets:\d+/g);
+        Regression.report('queue',comicError(error) + ' ' + (loc ? loc.slice(0,4).join(' ') : ''));
+      });
+    }
+    if (want.parameters?.parity === 'personal') {
+      new ComicFixture(ctx).test(ctx).then((v: string) => Regression.report('fixture',v)).catch((error: Error) => {
+        const loc = error.stack?.match(/(?:ComicFixture|ComicTransport|Pixiv|PersonalLibrary)\.ets:\d+/g);
+        Regression.report('fixture',comicError(error) + ' ' + (loc ? loc.slice(0,4).join(' ') : ''));
+      });
+    }
+    if (want.parameters?.parity === 'pixiv') Regression.pixiv(ctx);
+    if (want.parameters?.parity === 'public') Regression.publicSites(ctx);
     if (want.parameters?.parity === 'faults') Regression.faults();
     if (want.parameters?.parity === 'comic') Regression.comic(ctx);
     if (want.parameters?.parity === 'archives') Regression.archives(ctx);
@@ -57,6 +104,54 @@ export class Regression {
     if (want.parameters?.parity === 'check') Regression.check(ctx);
   }
 
+  private static async pixiv(ctx: common.UIAbilityContext): Promise<void> {
+    const api = new ComicTransport();
+    const service = new Pixiv(api);
+    try {
+      const q = new ComicQuery();
+      q.term = '猫';
+      const list = await service.search(q);
+      const pages = await service.pages(list.items[0].id);
+      const file = await new ComicStorage(ctx).put('pixiv','qa-public',await api.image('pixiv',pages[0].preview || pages[0].uri));
+      Regression.report('pixiv','safe=' + list.items.length + ' pages=' + pages.length + ' decoded=' + fs.accessSync(file));
+    } catch(e) { Regression.report('pixiv',comicError(e)); }
+  }
+
+  private static async publicSites(ctx: common.UIAbilityContext): Promise<void> {
+    const http = new ComicTransport();
+    const dex = new MangaDex(http);
+    const data = new ComicMetadata(http);
+    const cache = new ComicStorage(ctx);
+    const query = new ComicQuery();
+    query.term = 'Yotsuba';
+    query.sort = '';
+    query.lang = 'en';
+    let stage = 'search';
+    try {
+      const list = await dex.search(query);
+      stage = 'detail';
+      const work = await dex.detail(list.items[0].id);
+      stage = 'feed';
+      const issues = await dex.directory(work.id,'en');
+      stage = 'node';
+      const pages = await dex.pages(issues[0].id);
+      stage = 'picture';
+      const bytes = await http.image(work.source,pages[0].preview || pages[0].uri);
+      const file = await cache.put(work.source,'qa-dex',bytes);
+      Regression.report('dex','results=' + list.items.length + ' issues=' + issues.length + ' pages=' + pages.length + ' decoded=' + fs.accessSync(file));
+    } catch(e) { Regression.report('dex',stage + ' ' + comicError(e)); }
+    try {
+      const issue = await data.xkcd('1');
+      const picture = await http.image(issue.source,issue.cover);
+      const file = await cache.put('xkcd','qa-xkcd',picture);
+      Regression.report('xkcd','decoded=' + fs.accessSync(file));
+    } catch(e) { Regression.report('xkcd',comicError(e)); }
+    try {
+      const entries = await data.bangumi('葬送的芙莉莲');
+      Regression.report('bgm','entries=' + entries.length);
+    } catch(e) { Regression.report('bgm',comicError(e)); }
+  }
+
   private static async faults(): Promise<void> {
     try {
       const faults = await FaultLogger.query(FaultLogger.FaultType.NO_SPECIFIC);
@@ -64,7 +159,7 @@ export class Regression {
       for (const f of faults) {
         if (f.timestamp < Date.now() - 3600000 || f.timestamp > Date.now() + 1000) continue;
         const info = f.summary + ' ' + f.reason + ' ' + f.fullLog;
-        const frames = info.match(/(?:Index|LibraryStore|ComicReader|SourceCatalog|ComicArchive|BookImporter)\.ets:\d+(?::\d+)?/g);
+        const frames = info.match(/(?:Index|LibraryStore|ComicReader|ComicService|ComicHub|OnlineComicReader|ComicQueue|ComicSites|SourceCatalog|ComicArchive|BookImporter)\.ets:\d+(?::\d+)?/g);
         Regression.report('local-fault','type=' + f.type + ' stale=' + info.includes('书库已更新') + ' loc=' +
           (frames ? frames.slice(0,4).join(' ') : 'other'));
         found++;

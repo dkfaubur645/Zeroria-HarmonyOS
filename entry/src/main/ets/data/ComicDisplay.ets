@@ -6,6 +6,8 @@ export class ComicDisplay {
   static options(stored?: ComicOptions, fallback: number = 0): ComicOptions {
     const v = new ComicOptions();
     v.mode = stored && [0,1,2].includes(stored.mode) ? stored.mode : fallback === 1 ? 1 : 0;
+    v.rotation = stored && [0,1,2].includes(stored.rotation) ? stored.rotation : 0;
+    v.keepAwake = stored?.keepAwake === true;
     v.rtl = stored?.rtl === true;
     v.trim = stored?.trim === true;
     v.quality = stored && [0,1,2].includes(stored.quality) ? stored.quality : 1;
