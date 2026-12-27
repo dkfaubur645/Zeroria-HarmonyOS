@@ -1,5 +1,6 @@
+import { ComicArchive } from './ComicArchive';
 import { common } from '@kit.AbilityKit';
-import { fileIo as fs, picker } from '@kit.CoreFileKit';
+import { fileIo as fs, picker, hash } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { LibraryStore } from '../data/LibraryStore';
 import { OnlineDownloadManager } from '../data/OnlineDownloadManager';
@@ -10,41 +11,56 @@ import { TxtParser } from './TxtParser';
 export type DuplicateChoice = (title: string, count: number) => Promise<string>;
 
 export class BookImporter {
-  static async selectAndImport(context: common.UIAbilityContext, decide?: DuplicateChoice): Promise<ImportResult> {
+  static async selectAndImport(context: common.UIAbilityContext, decide?: DuplicateChoice, folder: boolean = false): Promise<ImportResult> {
     const options = new picker.DocumentSelectOptions();
-    options.fileSuffixFilters = ['电子书|.txt,.epub'];
-    options.maxSelectNumber = 20;
+    if (folder) options.selectMode = picker.DocumentSelectMode.FOLDER;
+    else options.fileSuffixFilters = ['书籍与漫画|.txt,.epub,.cbz,.zip'];
+    options.maxSelectNumber = folder ? 1 : 20;
     const viewPicker = new picker.DocumentViewPicker(context);
     const uris = await viewPicker.select(options);
+    return BookImporter.importSelection(context,uris,decide,folder);
+  }
+
+  static async importSelection(context: common.UIAbilityContext, uris: string[], decide?: DuplicateChoice,
+    folder: boolean = false): Promise<ImportResult> {
     const result = new ImportResult();
     const snapshot = LibraryStore.load(context);
 
     for (let index = 0; index < uris.length; index++) {
       const uri = uris[index];
       const fileName = BookImporter.fileNameFromUri(uri);
-      const extension = BookImporter.extensionOf(fileName);
-      if (extension !== 'txt' && extension !== 'epub') {
-        result.errors.push(`${fileName}：仅支持 TXT 和 EPUB`);
+      const extension = folder ? 'cbz' : BookImporter.extensionOf(fileName);
+      if (!['txt','epub','cbz','zip'].includes(extension)) {
+        result.errors.push(`${fileName}：仅支持 TXT、EPUB、CBZ 和 ZIP`);
         continue;
       }
 
-      const bookId = `${Date.now()}_${index}`;
+      const bookId = LibraryStore.unique('import');
       const bookDir = LibraryStore.bookDirectory(context, bookId);
       const originalPath = `${bookDir}/original.${extension}`;
       try {
-        BookImporter.copyPickedFile(uri, originalPath);
+        if (folder) {
+          const access = fs.openSync(uri,fs.OpenMode.READ_ONLY);
+          try { ComicArchive.folder(access.path,originalPath); }
+          finally { fs.closeSync(access); }
+        } else BookImporter.copyPickedFile(uri, originalPath);
         let parsed: ParsedBook;
         if (extension === 'txt') {
           const content = BookImporter.decodeTextFile(originalPath);
           parsed = TxtParser.parse(content, fileName);
+        } else if (extension === 'cbz' || extension === 'zip') {
+          parsed = await ComicArchive.parse(originalPath,bookDir,fileName,folder ? 'images' : extension);
         } else {
           parsed = await EpubParser.parse(originalPath, `${bookDir}/epub_extract`, fileName, `${bookDir}/media`);
         }
 
+        const fingerprint = ['cbz','zip','epub-comic','images'].includes(parsed.fileType) ?
+          await hash.hash(originalPath,'sha256') : '';
         const matches = snapshot.books.filter((item: BookRecord): boolean =>
-          item.title.trim().toLowerCase() === parsed.title.trim().toLowerCase() &&
+          (!!fingerprint && fingerprint === item.comicFingerprint) ||
+          (item.title.trim().toLowerCase() === parsed.title.trim().toLowerCase() &&
           item.author.trim().toLowerCase() === parsed.author.trim().toLowerCase() &&
-          item.fileType === parsed.fileType);
+          item.fileType === parsed.fileType));
         const choice = matches.length && decide ? await decide(parsed.title, matches.length) : 'copy';
         if (choice === 'skip') {
           LibraryStore.deleteBookFiles(context, bookId);
@@ -56,6 +72,7 @@ export class BookImporter {
             throw new Error('已有下载任务，请先完成或取消下载，再替换同名书籍');
           }
           BookImporter.updateExistingBook(context, existing, parsed, originalPath, extension, `${bookDir}/media`);
+          existing.comicFingerprint = fingerprint;
           LibraryStore.deleteBookFiles(context, bookId);
           result.updatedCount++;
           continue;
@@ -67,6 +84,7 @@ export class BookImporter {
         const book = new BookRecord();
         book.id = bookId;
         book.syncId = util.generateRandomUUID();
+        if (fingerprint) book.comicFingerprint = fingerprint;
         book.availableChapters = parsed.chapters.length;
         book.title = parsed.title;
         book.author = parsed.author;
@@ -146,10 +164,14 @@ export class BookImporter {
     // Open the URI first and copy by file descriptors so cloud/file-provider URIs work too.
     const source = fs.openSync(uri, fs.OpenMode.READ_ONLY);
     try {
+      const size = fs.statSync(source.fd).size;
+      if (size > ComicArchive.MAX_TOTAL) throw new Error('原文件超过 512 MiB');
+      ComicArchive.space(destination.substring(0,destination.lastIndexOf('/')),size);
       const target = fs.openSync(destination,
         fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
       try {
         fs.copyFileSync(source.fd, target.fd);
+        if (size > 0 && fs.statSync(target.fd).size !== size) throw new Error('原文件未完整复制');
       } finally {
         fs.closeSync(target);
       }

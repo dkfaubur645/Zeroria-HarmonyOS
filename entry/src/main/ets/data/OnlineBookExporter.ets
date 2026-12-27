@@ -140,6 +140,16 @@ export class OnlineBookExporter {
     return entry;
   }
 
+  static writeComicArchive(destination: string, pages: string[]): void {
+    if (!pages.length || pages.length > 3000) throw new Error('图片页数超限');
+    const entries = pages.map((path: string,index: number): ZipEntryInfo => {
+      const ext = path.split('.').pop()?.toLowerCase() ?? '';
+      if (!['png','jpg','jpeg','webp','gif','bmp','avif'].includes(ext)) throw new Error('图片文件名无效');
+      return OnlineBookExporter.zipEntry(path,String(index + 1).padStart(5,'0') + '.' + ext);
+    });
+    OnlineBookExporter.writeStoredZip(destination,entries);
+  }
+
   private static writeStoredZip(path: string, entries: Array<ZipEntryInfo>): void {
     const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
     let offset = 0;

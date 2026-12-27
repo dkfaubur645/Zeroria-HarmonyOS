@@ -37,6 +37,7 @@ const storage = new Map();
 global.AppStorage = { get: (k) => storage.get(k), setOrCreate: (k, v) => storage.set(k, v) };
 const mockPrefs = new Map();
 const kits = {
+  '@kit.ImageKit': {},
   '@kit.LocalizationKit': { i18n:{} },
   '@kit.CryptoArchitectureKit': require('./qa/runtime.cjs').kits['@kit.CryptoArchitectureKit'],
   '@kit.AssetStoreKit': {

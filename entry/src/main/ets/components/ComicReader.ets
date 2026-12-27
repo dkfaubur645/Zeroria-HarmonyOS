@@ -1,10 +1,27 @@
+import { KeyCode } from '@kit.InputKit';
+import { ComicPageImage, ComicResolver } from './ComicPageImage';
+import { ComicDisplay } from '../data/ComicDisplay';
 import { ChapterRecord } from '../model/Models';
 
 @Component
 export struct ComicReader {
   @Prop chapters: Array<ChapterRecord> = new Array<ChapterRecord>();
   @Link @Watch('onExternalIndexChanged') chapterIndex: number;
-  @Prop readMode: number = 0;
+  @Prop @Watch('refreshLayout') readMode: number = 0;
+  @Prop @Watch('refreshLayout') rtl: boolean = false;
+  @Prop gap: number = 6;
+  @Prop lightLevel: number = 100;
+  @Prop quality: number = 1;
+  @Prop trim: boolean = false;
+  @Prop volume: boolean = false;
+  @Prop @Watch('autoScroll') speed: number = 0;
+  @Prop @Watch('autoScroll') paused: boolean = false;
+  @StorageLink('appInForeground') @Watch('autoScroll') foreground: boolean = true;
+  @State private touching: boolean = false;
+  private timer: number = -1;
+  private visible: boolean = false;
+  resolver?: ComicResolver;
+  onReachEnd: () => void = () => {};
   @Prop backgroundColorValue: string = '#121212';
   @Prop textColorValue: string = '#EAEAEA';
   @Prop safeTop: number = 44;
@@ -20,6 +37,63 @@ export struct ComicReader {
   private swiperController: SwiperController = new SwiperController();
   private listScroller: Scroller = new Scroller();
   private syncingFromInternal: boolean = false;
+  // Lists may emit page zero while asynchronous image items still have zero height.
+  // Keep the requested page until the reader actually starts scrolling.
+  private anchored: boolean = true;
+
+  private alignList(): void {
+    if (!this.visible || this.readMode !== 1 || !this.anchored) return;
+    try { this.listScroller.scrollToIndex(this.chapterIndex, false, ScrollAlign.START); }
+    catch (_) { /* next page decode will align the list */ }
+  }
+
+  aboutToAppear(): void { this.visible = true; this.autoScroll(); }
+  aboutToDisappear(): void {
+    this.visible = false;
+    if (this.timer >= 0) clearInterval(this.timer);
+    this.timer = -1;
+  }
+
+  private refreshLayout(): void {
+    this.anchored = true;
+    this.autoScroll();
+    this.resetZoom();
+    setTimeout((): void => {
+      if (!this.visible) return;
+      this.syncingFromInternal = false;
+      this.onExternalIndexChanged();
+    },60);
+  }
+
+  private autoScroll(): void {
+    if (this.timer >= 0) clearInterval(this.timer);
+    this.timer = -1;
+    if (!this.visible || !this.foreground || this.paused || this.readMode !== 1 || this.speed <= 0) return;
+    this.timer = setInterval((): void => {
+      if (this.touching || !this.visible || this.paused || !this.foreground) return;
+      this.anchored = false;
+      try { this.listScroller.scrollBy(0,this.speed/12); } catch (_) { /* changing layouts */ }
+    },83);
+  }
+
+  private onKey(event: KeyEvent): boolean {
+    if (!this.volume || this.paused || !this.foreground || event.type !== KeyType.Down) return false;
+    if (event.keyCode !== KeyCode.KEYCODE_VOLUME_UP && event.keyCode !== KeyCode.KEYCODE_VOLUME_DOWN) return false;
+    const step = event.keyCode === KeyCode.KEYCODE_VOLUME_DOWN ? 1 : -1;
+    const next = this.chapterIndex + step * (this.readMode === 2 ? 2 : 1);
+    if (next < 0 || next >= this.chapters.length) return false;
+    this.chapterIndex = next;
+    this.onPageChanged(next);
+    return true;
+  }
+
+  private currentSpread(): number {
+    return ComicDisplay.index(this.chapterIndex,this.chapters.length,this.readMode === 2,this.rtl);
+  }
+
+  private firstPage(index: number): number {
+    return ComicDisplay.page(index,this.chapters.length,this.readMode === 2,this.rtl);
+  }
 
   private onExternalIndexChanged(): void {
     if (this.syncingFromInternal) {
@@ -28,14 +102,11 @@ export struct ComicReader {
     }
     this.resetZoom();
     if (this.readMode === 1) {
-      try {
-        this.listScroller.scrollToIndex(this.chapterIndex, false, ScrollAlign.START);
-      } catch (_) {
-        // Scroller may not be attached yet.
-      }
+      this.anchored = true;
+      this.alignList();
     } else {
       try {
-        this.swiperController.changeIndex(this.chapterIndex, false);
+        this.swiperController.changeIndex(this.currentSpread(), false);
       } catch (_) {
         // Swiper may not be attached yet.
       }
@@ -62,17 +133,6 @@ export struct ComicReader {
     }
   }
 
-  private imageUriOf(chapter: ChapterRecord): string {
-    if (!chapter.content.startsWith('image:')) {
-      return '';
-    }
-    const raw = chapter.content.substring(6);
-    if (raw.startsWith('file://') || raw.startsWith('http://') || raw.startsWith('https://')) {
-      return raw;
-    }
-    return `file://${raw}`;
-  }
-
   private textBodyOf(chapter: ChapterRecord): string {
     if (chapter.content.startsWith('text:')) {
       return chapter.content.substring(5);
@@ -92,13 +152,10 @@ export struct ComicReader {
 
   @Builder
   private ComicPageItem(chapter: ChapterRecord, fullHeight: boolean) {
-    if (chapter.content.startsWith('image:')) {
+    if (chapter.content.startsWith('image:') || chapter.remoteKey) {
       Stack({ alignContent: Alignment.Center }) {
-        Image(this.imageUriOf(chapter))
-          .width('100%')
-          .height(fullHeight ? '100%' : undefined)
-          .objectFit(ImageFit.Contain)
-          .autoResize(true)
+        ComicPageImage({chapter:chapter,fullHeight:fullHeight,trim:this.trim,quality:this.quality,
+          backdrop:this.backgroundColorValue,foreground:this.textColorValue,resolver:this.resolver,ready: (): void => this.alignList()})
           .scale({ x: fullHeight ? this.zoomScale : 1, y: fullHeight ? this.zoomScale : 1 })
           .translate({ x: fullHeight ? this.offsetX : 0, y: fullHeight ? this.offsetY : 0 })
       }
@@ -106,7 +163,7 @@ export struct ComicReader {
       .height(fullHeight ? '100%' : undefined)
       .clip(true)
       .gesture(
-        GestureGroup(GestureMode.Parallel,
+        GestureGroup(GestureMode.Exclusive,
           TapGesture({ count: 2 }).onAction((): void => {
             if (fullHeight) {
               this.toggleDoubleTapZoom();
@@ -144,6 +201,12 @@ export struct ComicReader {
             })
         )
       )
+      .onGestureJudgeBegin((info: GestureInfo): GestureJudgeResult => {
+        if (info.type === GestureControl.GestureType.PAN_GESTURE && (!fullHeight || this.zoomScale <= 1.05)) {
+          return GestureJudgeResult.REJECT;
+        }
+        return GestureJudgeResult.CONTINUE;
+      })
     } else {
       Scroll() {
         Column({ space: 14 }) {
@@ -168,10 +231,23 @@ export struct ComicReader {
     }
   }
 
+  @Builder
+  private pair(first: number) {
+    Row({space: this.gap}) {
+      if (this.rtl && first+1 < this.chapters.length) {
+        Stack() { this.ComicPageItem(this.chapters[first+1],true) }.layoutWeight(1).height('100%')
+      }
+      Stack() { this.ComicPageItem(this.chapters[first],true) }.layoutWeight(1).height('100%')
+      if (!this.rtl && first+1 < this.chapters.length) {
+        Stack() { this.ComicPageItem(this.chapters[first+1],true) }.layoutWeight(1).height('100%')
+      }
+    }.width('100%').height('100%')
+  }
+
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       if (this.readMode === 1) {
-        List({ scroller: this.listScroller, initialIndex: this.chapterIndex, space: 6 }) {
+        List({ scroller: this.listScroller, initialIndex: this.chapterIndex, space: this.gap }) {
           ForEach(this.chapters, (chapter: ChapterRecord, index: number) => {
             ListItem() {
               this.ComicPageItem(chapter, false)
@@ -184,16 +260,24 @@ export struct ComicReader {
         .padding({ top: this.safeTop, bottom: 48 })
         .backgroundColor(this.backgroundColorValue)
         .scrollBar(BarState.Off)
+        .cachedCount(2)
+        .onAppear((): void => this.alignList())
+        .onReachEnd((): void => { if (!this.anchored) this.onReachEnd(); })
         .onScrollIndex((firstIndex: number): void => {
-          this.commitPage(firstIndex);
+          if (!this.anchored) this.commitPage(firstIndex);
         })
       } else {
         Swiper(this.swiperController) {
-          ForEach(this.chapters, (chapter: ChapterRecord, index: number) => {
-            this.ComicPageItem(chapter, true)
-          }, (chapter: ChapterRecord, index: number): string => `comic_h_${index}_${chapter.title}`)
+          ForEach(this.chapters.filter((c: ChapterRecord,i: number): boolean => this.readMode !== 2 || i % 2 === 0),
+            (chapter: ChapterRecord, index: number) => {
+              Stack() {
+                if (this.readMode === 2) { this.pair(this.firstPage(index)) }
+                else { this.ComicPageItem(this.chapters[this.firstPage(index)], true) }
+              }.width('100%').height('100%')
+            }, (c: ChapterRecord, index: number): string => this.readMode + '_' + this.rtl + '_' + index + '_' + c.title)
         }
-        .index(this.chapterIndex)
+        .index(this.currentSpread())
+        .cachedCount(1)
         .loop(false)
         .indicator(false)
         .disableSwipe(this.zoomScale > 1.05)
@@ -201,8 +285,15 @@ export struct ComicReader {
         .height('100%')
         .backgroundColor(this.backgroundColorValue)
         .onChange((index: number): void => {
-          this.commitPage(index);
+          const next = this.firstPage(index);
+          if (this.readMode !== 2 || Math.floor(this.chapterIndex/2) !== Math.floor(next/2)) this.commitPage(next);
+          if (next+(this.readMode === 2 ? 2 : 1) >= this.chapters.length) this.onReachEnd();
         })
+      }
+
+      if (this.lightLevel < 100) {
+        Column().width('100%').height('100%').backgroundColor(Color.Black)
+          .opacity(1-this.lightLevel/100).hitTestBehavior(HitTestMode.None)
       }
 
       Text(`${this.chapterIndex + 1} / ${Math.max(1, this.chapters.length)}`)
@@ -217,5 +308,12 @@ export struct ComicReader {
     .width('100%')
     .height('100%')
     .backgroundColor(this.backgroundColorValue)
+    .focusable(true).defaultFocus(true)
+    .onKeyEvent((event: KeyEvent): boolean => this.onKey(event))
+    .onTouch((event: TouchEvent): void => {
+      if (event.type === TouchType.Down) this.touching = true;
+      if (event.type === TouchType.Move) this.anchored = false;
+      if (event.type === TouchType.Up || event.type === TouchType.Cancel) this.touching = false;
+    })
   }
 }

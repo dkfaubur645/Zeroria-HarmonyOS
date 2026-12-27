@@ -8,6 +8,9 @@ import { TextAnchors } from '../data/TextAnchors';
 import { ShelfSwitch } from '../components/ShelfSwitch';
 import { SourceManager } from '../components/SourceManager';
 import { ShelfService } from '../data/ShelfService';
+import { ComicSpace, ComicStorage } from '../data/ComicStorage';
+import { ComicDisplay } from '../data/ComicDisplay';
+import { ComicPreferences } from '../components/ComicPreferences';
 import { ComicReader } from '../components/ComicReader';
 import { OnboardingOverlay } from '../components/OnboardingOverlay';
 import { OpenSourcePanel } from '../components/OpenSourcePanel';
@@ -31,6 +34,7 @@ import {
   BookRecord,
   BookmarkRecord,
   ChapterRecord,
+  ComicOptions,
   DailyReadingRecord,
   ImportResult,
   LibrarySnapshot,
@@ -86,6 +90,7 @@ struct Index {
   @State private chapterIndex: number = 0;
   @State private showCatalog: boolean = false;
   @State private showSettings: boolean = false;
+  @State private comicOptions: ComicOptions = new ComicOptions();
   @State private noteEditorVisible: boolean = false;
   @State private noteParagraphIndex: number = -1;
   @State private editingNoteId: string = '';
@@ -125,7 +130,31 @@ struct Index {
     this.books = this.sortedBooks(ShelfService.items(this.snapshot, this.comics));
   }
 
+  private saveView(): boolean {
+    try {
+      LibraryStore.save(this.context(), this.snapshot);
+      return true;
+    } catch (e) {
+      const latest = LibraryStore.load(this.context());
+      if (this.page === 'reader' && latest.operationId !== this.snapshot.operationId) {
+        this.readerSessionStartedAt = 0;
+        this.page = 'shelf';
+        this.currentBookId = '';
+        this.chapters = [];
+        this.showSettings = false;
+        this.showCatalog = false;
+      }
+      this.snapshot = latest;
+      this.comics = latest.activeShelf === 'comic';
+      this.applySection();
+      promptAction.showToast({ message: '本次更改未保存，已刷新书库。' + String(e.message).slice(0,70) });
+      return false;
+    }
+  }
+
   private setShelf(comic: boolean): void {
+    // The importer or a cloud transaction can finish while this view is still mounted.
+    this.snapshot = LibraryStore.load(this.context());
     this.comics = comic;
     this.searchQuery = '';
     this.searchVisible = false;
@@ -133,13 +162,13 @@ struct Index {
     this.selecting = false;
     this.snapshot.activeShelf = comic ? 'comic' : 'novel';
     this.applySection();
-    LibraryStore.save(this.context(), this.snapshot);
+    this.saveView();
   }
 
   private filterCategory(name: string): void {
     this.categoryFilter = name;
     this.section().category = name;
-    LibraryStore.save(this.context(), this.snapshot);
+    this.saveView();
   }
 
   private selectBook(book: BookRecord): void {
@@ -195,7 +224,7 @@ struct Index {
           b.pinnedAt = action === 'pin' ? now : 0;
           b.syncUpdatedAt = now;
         });
-        LibraryStore.save(this.context(), this.snapshot);
+        this.saveView();
       }
     } catch (e) { promptAction.showToast({ message: ErrorText.from(e as BusinessError) }); }
     this.shelfAction('end');
@@ -211,7 +240,7 @@ struct Index {
       }
       this.groupDraft = '';
       this.editingGroup = '';
-      LibraryStore.save(this.context(), this.snapshot);
+      this.saveView();
       this.reloadLibrary();
     } catch (e) { promptAction.showToast({ message: ErrorText.from(e as BusinessError) }); }
   }
@@ -221,7 +250,7 @@ struct Index {
       ShelfService.move(this.snapshot, this.comics, this.selectedIds, id === 'none' ? '' : id);
       this.shelfAction('end');
     } else this.section().group = id;
-    LibraryStore.save(this.context(), this.snapshot);
+    this.saveView();
     this.reloadLibrary();
     this.closeUtility();
   }
@@ -231,12 +260,12 @@ struct Index {
       { value: '重命名', action: (): void => { this.groupDraft = group.name; this.editingGroup = group.id; } },
       { value: group.pinnedAt ? '取消置顶' : '置顶', action: (): void => {
         group.pinnedAt = group.pinnedAt ? 0 : Date.now();
-        LibraryStore.save(this.context(), this.snapshot);
+        this.saveView();
         this.reloadLibrary();
       } },
       { value: '解散分组', action: (): void => {
         ShelfService.dissolve(this.snapshot, this.comics, group.id);
-        LibraryStore.save(this.context(), this.snapshot);
+        this.saveView();
         this.reloadLibrary();
       } }
     ] });
@@ -430,6 +459,7 @@ struct Index {
   private onlineLibraryRevision: number = 0;
   @StorageLink('openLocalBookId') @Watch('onOpenLocalBookRequested') private requestedBookId: string = '';
   @StorageLink('fanqieWebEnabled') private fanqieWebEnabled: boolean = false;
+  @State private comicSpace: ComicSpace[] = [];
   @State private cacheSummary: CacheSummary = new CacheSummary();
   @State private browserCacheBytes: number = 0;
   @State private onboardingVisible: boolean = false;
@@ -777,7 +807,7 @@ struct Index {
   private closeUtility(): void {
     if (this.utilityPage === 'background') {
       this.snapshot.bookshelfBackgroundOpacity = this.backgroundOpacity;
-      LibraryStore.save(this.context(), this.snapshot);
+      this.saveView();
     }
     animateTo({ duration: 170, curve: Curve.EaseIn }, () => this.utilityProgress = 0);
     setTimeout((): void => {
@@ -973,7 +1003,7 @@ struct Index {
     }
     this.snapshot.userName = name;
     this.snapshot.profileUpdatedAt = Date.now();
-    LibraryStore.save(this.context(), this.snapshot);
+    this.saveView();
     this.closeUtility();
   }
 
@@ -990,7 +1020,7 @@ struct Index {
             this.recordSyncDeletion('reading', daily.syncId);
           });
           this.snapshot.dailyReading = new Array<DailyReadingRecord>();
-          LibraryStore.save(this.context(), this.snapshot);
+          this.saveView();
           this.snapshot = LibraryStore.load(this.context());
         }
       }
@@ -1071,7 +1101,7 @@ struct Index {
     this.sortMode = (this.sortMode + 1) % 3;
     this.section().sort = this.sortMode;
     if (!this.comics) this.snapshot.bookshelfSortMode = this.sortMode;
-    LibraryStore.save(this.context(), this.snapshot);
+    this.saveView();
     this.applySection();
     promptAction.showToast({ message: this.sortMode === 0 ? '按最近阅读排序' :
       (this.sortMode === 1 ? '按书名排序' : '按阅读进度排序') });
@@ -1102,6 +1132,7 @@ struct Index {
   private refreshCacheSummary(): void {
     const cache = new OnlineChapterCache(this.context());
     this.cacheSummary = cache.stats();
+    this.comicSpace = new ComicStorage(this.context()).space();
     this.browserCacheBytes = this.measureTemporaryCacheBytes();
   }
 
@@ -1111,7 +1142,7 @@ struct Index {
     try {
       const names = fs.listFileSync(root);
       for (let i = 0; i < names.length; i++) {
-        if (names[i] === 'online_chapters') {
+        if (names[i] === 'online_chapters' || names[i] === 'comic-pages') {
           continue;
         }
         total += this.directorySize(`${root}/${names[i]}`);
@@ -1160,7 +1191,7 @@ struct Index {
     try {
       const names = fs.listFileSync(root);
       for (let i = 0; i < names.length; i++) {
-        if (names[i] === 'online_chapters') {
+        if (names[i] === 'online_chapters' || names[i] === 'comic-pages') {
           continue;
         }
         const path = `${root}/${names[i]}`;
@@ -1188,7 +1219,7 @@ struct Index {
 
   private isComicBook(): boolean {
     const book = this.currentBook();
-    return book !== undefined && book.fileType === 'epub-comic';
+    return book !== undefined && ShelfService.comic(book);
   }
 
   private comicThumbUri(chapter: ChapterRecord): string {
@@ -1247,7 +1278,7 @@ struct Index {
       this.snapshot.avatarPath = targetPath;
       this.snapshot.avatarHash = digest;
       this.snapshot.avatarUpdatedAt = Date.now();
-      LibraryStore.save(this.context(), this.snapshot);
+      this.saveView();
       if (previous.length > 0 && previous !== targetPath) {
         LibraryStore.deleteRecursively(previous);
       }
@@ -1258,7 +1289,7 @@ struct Index {
   }
 
   private hasReadableTextBook(): boolean {
-    return this.snapshot.books.some((book: BookRecord): boolean => book.fileType !== 'epub-comic');
+    return this.snapshot.books.some((book: BookRecord): boolean => !ShelfService.comic(book));
   }
 
   private syncOnboardingContext(step: OnboardingStepInfo): void {
@@ -1329,7 +1360,7 @@ struct Index {
     this.snapshot.avatarPath = '';
     this.snapshot.avatarHash = '';
     this.snapshot.avatarUpdatedAt = Date.now();
-    LibraryStore.save(this.context(), this.snapshot);
+    this.saveView();
     if (previous.length > 0) {
       LibraryStore.deleteRecursively(previous);
     }
@@ -1340,7 +1371,7 @@ struct Index {
     this.gridMode = !this.gridMode;
     this.section().grid = this.gridMode;
     if (!this.comics) this.snapshot.bookshelfGridMode = this.gridMode;
-    LibraryStore.save(this.context(), this.snapshot);
+    this.saveView();
     this.toggleMoreMenu();
   }
 
@@ -1430,7 +1461,8 @@ struct Index {
   }
 
   private closeSettings(): void {
-    this.saveSettings();
+    if (this.isComicBook()) this.persistProgress();
+    else this.saveSettings();
     animateTo({ duration: 190, curve: Curve.EaseIn }, () => this.settingsProgress = 0);
     setTimeout((): void => {
       this.showSettings = false;
@@ -1493,15 +1525,32 @@ struct Index {
     });
   }
 
-  private async importBooks(): Promise<void> {
+  private importBooks(): void {
+    if (this.importing) return;
+    if (!this.comics) {
+      this.pickBooks(false);
+      return;
+    }
+    this.getUIContext().showAlertDialog({
+      title: '导入本地漫画', message: '可选择 CBZ、ZIP、EPUB 或按自然顺序读取图片文件夹。导入只创建应用副本。',
+      buttons: [
+        { value: '选择文件', action: (): void => { this.pickBooks(false); } },
+        { value: '图片文件夹', action: (): void => { this.pickBooks(true); } },
+        { value: '取消', action: (): void => {} }
+      ]
+    });
+  }
+
+  private async pickBooks(folder: boolean): Promise<void> {
     if (this.importing) {
       return;
     }
     this.importing = true;
     try {
       const result: ImportResult = await BookImporter.selectAndImport(this.context(),
-        (title: string, count: number): Promise<string> => this.duplicateChoice(title, count));
+        (title: string, count: number): Promise<string> => this.duplicateChoice(title, count),folder);
       this.reloadLibrary();
+      if (result.books.length && ShelfService.comic(result.books[0]) !== this.comics) this.setShelf(ShelfService.comic(result.books[0]));
       if (result.books.length > 0) {
         promptAction.showToast({ message: `已导入 ${result.books.length} 本书` });
       }
@@ -1531,6 +1580,7 @@ struct Index {
     this.paragraphTextControllers.clear();
     this.nextBoundary = 0
     this.currentBookId = book.id;
+    if (ShelfService.comic(book)) this.comicOptions = ComicDisplay.options(book.comicOptions,this.readerReadMode);
     this.visibleParagraphs.clear();
     this.chapters = loaded;
     this.chapterIndex = Math.max(0, Math.min(book.currentChapterIndex, loaded.length - 1));
@@ -1555,7 +1605,7 @@ struct Index {
       this.readerScroller.scrollTo({ xOffset: 0, yOffset: offset });
     }, 80);
     OnboardingManager.markReaderOpened(this.context());
-    if (book.fileType !== 'epub-comic') {
+    if (!ShelfService.comic(book)) {
       const deferredStep = OnboardingManager.deferredReader(this.context());
       if (deferredStep !== undefined) {
         this.onboardingStep = deferredStep;
@@ -1991,7 +2041,7 @@ struct Index {
     note.createdAt = Date.now();
     note.updatedAt = note.createdAt;
     this.snapshot.notes.push(note);
-    LibraryStore.save(this.context(), this.snapshot);
+    this.saveView();
     this.snapshot = LibraryStore.load(this.context());
     this.closeReaderSelection();
     promptAction.showToast({ message: '已添加标记' });
@@ -2013,7 +2063,7 @@ struct Index {
       const range = this.noteTextRange(note);
       return range === undefined || range.end <= this.readerSelectionStart || range.start >= this.readerSelectionEnd;
     });
-    LibraryStore.save(this.context(), this.snapshot);
+    this.saveView();
     this.snapshot = LibraryStore.load(this.context());
     this.closeReaderSelection();
     promptAction.showToast({ message: '已删除标记' });
@@ -2301,12 +2351,13 @@ struct Index {
     }
     book.currentChapterIndex = this.chapterIndex;
     book.currentPageIndex = this.readerPageIndex;
+    if (ShelfService.comic(book)) book.comicOptions = ComicDisplay.options(this.comicOptions);
     this.capturePosition(book);
     book.lastReadAt = Date.now();
     book.updatedAt = Date.now();
     book.syncUpdatedAt = book.updatedAt;
     this.recordReadingElapsed();
-    LibraryStore.save(this.context(), this.snapshot);
+    this.saveView();
   }
 
   private recordReadingElapsed(): void {
@@ -2411,7 +2462,7 @@ struct Index {
     book.category = category;
     book.updatedAt = Date.now();
     book.syncUpdatedAt = book.updatedAt;
-    LibraryStore.save(this.context(), this.snapshot);
+    this.saveView();
     this.reloadLibrary();
     this.closeUtility();
   }
@@ -2420,7 +2471,7 @@ struct Index {
     book.finishedAt = book.finishedAt > 0 ? 0 : Date.now();
     book.updatedAt = Date.now();
     book.syncUpdatedAt = book.updatedAt;
-    LibraryStore.save(this.context(), this.snapshot);
+    this.saveView();
     this.reloadLibrary();
   }
 
@@ -2673,7 +2724,7 @@ struct Index {
     book.pinnedAt = book.pinnedAt > 0 ? 0 : Date.now();
     book.updatedAt = Date.now();
     book.syncUpdatedAt = book.updatedAt;
-    LibraryStore.save(this.context(), this.snapshot);
+    this.saveView();
     this.applySection();
   }
 
@@ -2737,7 +2788,7 @@ struct Index {
       note.updatedAt = note.createdAt;
       this.snapshot.notes.push(note);
     }
-    LibraryStore.save(this.context(), this.snapshot);
+    this.saveView();
     this.snapshot = LibraryStore.load(this.context());
     this.closeNoteEditor();
     this.noteDraft = '';
@@ -2753,7 +2804,7 @@ struct Index {
       this.recordSyncDeletion('note', removed.syncId);
     }
     this.snapshot.notes = this.snapshot.notes.filter((note: NoteRecord) => note.id !== this.editingNoteId);
-    LibraryStore.save(this.context(), this.snapshot);
+    this.saveView();
     this.snapshot = LibraryStore.load(this.context());
     this.closeNoteEditor();
   }
@@ -2791,7 +2842,7 @@ struct Index {
       bookmark.scrollOffset = book === undefined ? 0 : book.scrollOffset;
       this.snapshot.bookmarks.push(bookmark);
     }
-    LibraryStore.save(this.context(), this.snapshot);
+    this.saveView();
     this.snapshot = LibraryStore.load(this.context());
   }
 
@@ -2804,7 +2855,7 @@ struct Index {
     this.snapshot.settings.pageMargin = this.readerPageMargin;
     this.snapshot.settings.readMode = this.readerReadMode;
     this.snapshot.settingsUpdatedAt = Date.now();
-    LibraryStore.save(this.context(), this.snapshot);
+    this.saveView();
     this.snapshot = LibraryStore.load(this.context());
   }
 
@@ -2895,7 +2946,7 @@ struct Index {
                 .fontWeight(label === this.section().filter ? FontWeight.Bold : FontWeight.Regular)
                 .onClick(() => {
                   this.section().filter = label;
-                  LibraryStore.save(this.context(), this.snapshot);
+                  this.saveView();
                   this.reloadLibrary();
                 })
             })
@@ -3388,7 +3439,7 @@ struct Index {
         this.HomeAction('阅读统计', '查看近七天与累计阅读', () => this.openUtility('stats'))
         this.HomeAction('每日阅读目标', `当前 ${this.snapshot.readingGoalMinutes} 分钟`, () => this.openUtility('goal'))
         this.HomeAction('最近阅读', '继续上次阅读的小说', () => this.openUtility('history'))
-        this.HomeAction('本机导入', '导入 TXT 或 EPUB', () => {
+        this.HomeAction('本机导入', '导入 TXT、EPUB、CBZ 或 ZIP', () => {
           this.importBooks();
         })
         this.HomeAction('在线搜书', '选书源搜索并以 TXT / EPUB 后台下载', () => this.openOnlineSearch(), 'guide_home_online')
@@ -3592,7 +3643,7 @@ struct Index {
               const changed = JSON.parse(JSON.stringify(this.snapshot)) as LibrarySnapshot;
               changed.readingGoalMinutes = Math.round(value);
               this.snapshot = LibraryStore.normalizeSnapshot(changed);
-              LibraryStore.save(this.context(), this.snapshot);
+              this.saveView();
             })
           Row() {
             ForEach([15, 30, 60, 90], (minutes: number) => {
@@ -3607,7 +3658,7 @@ struct Index {
                 .margin({ right: minutes < 90 ? 8 : 0 })
                 .onClick(() => {
                   this.snapshot.readingGoalMinutes = minutes;
-                  LibraryStore.save(this.context(), this.snapshot);
+                  this.saveView();
                   this.snapshot = LibraryStore.load(this.context());
                 })
             })
@@ -3791,6 +3842,7 @@ struct Index {
             onClose: (): void => this.closeUtility()
           })
         } else if (this.utilityPage === 'cache') {
+          Scroll() {
           Column({ space: 12 }) {
             Text('清理缓存不会删除书架上的书籍、阅读进度、书签、笔记或 WebDAV 配置。')
               .fontSize(14)
@@ -3821,6 +3873,28 @@ struct Index {
             .backgroundColor($r('app.color.ui_surface_subtle'))
             .borderRadius(14)
 
+            Column({ space: 10 }) {
+              Text('漫画存储').fontSize(16).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary'))
+              ForEach(this.comicSpace,(row: ComicSpace) => {
+                Row({space: 8}) {
+                  Column({space: 4}) {
+                    Text(row.source === 'local' ? '本地导入 · ' + row.pages + ' 页' : row.source)
+                      .fontSize(14).fontColor($r('app.color.ui_text_primary'))
+                    Text((row.source === 'local' ? '本地副本 ' : '缓存 ') + this.formatBytes(row.bytes) +
+                      (row.offline ? ' · 已离线 ' + this.formatBytes(row.offline) : ''))
+                      .fontColor($r('app.color.ui_text_secondary')).fontSize(12)
+                  }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+                  if (row.source !== 'local' && row.bytes > 0) {
+                    Button('清缓存').height(34).fontSize(13).onClick((): void => {
+                      const amount = new ComicStorage(this.context()).clear(row.source);
+                      this.refreshCacheSummary();
+                      promptAction.showToast({ message:'已清理 ' + this.formatBytes(amount) + '，离线文件仍保留' });
+                    })
+                  }
+                }.width('100%')
+              },(v: ComicSpace): string => v.source + '_' + v.bytes + '_' + v.offline)
+            }.width('100%').padding(14).alignItems(HorizontalAlign.Start)
+              .backgroundColor($r('app.color.ui_surface_subtle')).borderRadius(14)
             Column({ space: 6 }) {
               Text('其他临时缓存')
                 .fontSize(16)
@@ -3847,6 +3921,7 @@ struct Index {
           }
           .width('100%')
           .padding({ top: 14, bottom: 16 })
+          }.width('100%').constraintSize({ maxHeight:'72%' })
         } else if (this.utilityPage === 'licenses') {
           OpenSourcePanel({
             tint: this.accent(),
@@ -4065,6 +4140,11 @@ struct Index {
               Button('文件').layoutWeight(1).height(40).fontColor(this.accent()).backgroundColor($r('app.color.ui_surface_button'))
                 .onClick(() => this.fileActions())
             }.margin({ top: 10 })
+            if (this.comics) {
+              Button(this.snapshot.books.find((b: BookRecord): boolean => b.id === this.selectedBookId)?.favorite ?
+                '取消收藏' : '加入收藏').width('100%').height(42).margin({top:10})
+                .onClick(() => { this.toggleComicFavorite(this.selectedBookId); this.closeUtility(); })
+            }
             Button(this.selectedBookPinned() ? '取消置顶' : '置顶书籍')
               .width('100%')
               .height(46)
@@ -4434,6 +4514,30 @@ struct Index {
     .hitTestBehavior(this.readerControlsVisible ? HitTestMode.Transparent : HitTestMode.None)
   }
 
+  private toggleComicFavorite(id: string): void {
+    const book = this.snapshot.books.find((v: BookRecord): boolean => v.id === id);
+    if (!book) return;
+    book.favorite = !book.favorite;
+    if (!this.saveView()) return;
+    promptAction.showToast({ message:book.favorite ? '已加入收藏' : '已取消收藏' });
+    if (this.page !== 'reader') this.reloadLibrary();
+  }
+
+  @Builder
+  private ComicBar() {
+    Row({space:8}) {
+      Button('目录').fontSize(14).layoutWeight(1).onClick(() => this.handleReaderNavigation(0))
+      Button(this.isCurrentBookmarked() ? '已书签' : '书签').fontSize(14).layoutWeight(1).onClick(() => this.handleReaderNavigation(1))
+      Button(this.currentBook()?.favorite ? '已收藏' : '收藏').fontSize(14).layoutWeight(1)
+        .onClick(() => this.toggleComicFavorite(this.currentBookId))
+      Button('设置').fontSize(14).layoutWeight(1).onClick(() => this.handleReaderNavigation(3))
+    }.padding({left:14,right:14,top:10,bottom:16}).width('100%').height(74)
+      .backgroundColor($r('app.color.ui_surface')).borderRadius(22)
+      .position({x:0,y:this.readerViewportHeight - 78})
+      .opacity(this.readerControlsProgress).translate({y:(1-this.readerControlsProgress)*110})
+      .hitTestBehavior(this.readerControlsVisible ? HitTestMode.Default : HitTestMode.None)
+  }
+
   @Builder
   private ReaderNavigationContents() {
       TabContent() {
@@ -4519,7 +4623,10 @@ struct Index {
           ComicReader({
             chapters: this.chapters,
             chapterIndex: $chapterIndex,
-            readMode: this.readerReadMode,
+            readMode: this.comicOptions.mode, rtl: this.comicOptions.rtl, quality: this.comicOptions.quality,
+            gap: this.comicOptions.gap, trim: this.comicOptions.trim, lightLevel: this.comicOptions.brightness,
+            volume: this.comicOptions.volume, speed: this.comicOptions.speed,
+            paused: this.readerControlsVisible || this.showCatalog || this.showSettings,
             backgroundColorValue: this.readerBackground(),
             textColorValue: this.readerTextColor(),
             safeTop: this.readerSafeTop(),
@@ -4680,7 +4787,8 @@ struct Index {
       })
 
       this.ReaderTopControls()
-      this.ReaderBottomControls()
+      if (this.isComicBook()) { this.ComicBar() }
+      else { this.ReaderBottomControls() }
 
       if (this.showCatalog) {
         Row() {
@@ -4884,7 +4992,12 @@ struct Index {
         .height('100%')
       }
 
-      if (this.showSettings) {
+      if (this.showSettings && this.isComicBook()) {
+        ComicPreferences({ options: $comicOptions, done: (): void => this.closeSettings() })
+          .width('100%').height(this.readerViewportHeight*0.67)
+          .position({x:0,y:this.readerViewportHeight*0.33}).opacity(this.settingsProgress)
+          .translate({ y: (1 - this.settingsProgress) * 360 })
+      } else if (this.showSettings) {
         Scroll() {
         Column() {
           Row() {

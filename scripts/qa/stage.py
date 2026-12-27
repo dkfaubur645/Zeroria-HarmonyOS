@@ -1,6 +1,7 @@
 """Stage a disposable, isolated phone regression build. Never installs or modifies the working tree."""
 from pathlib import Path
 import json
+import comic_fixtures
 import os
 import re
 import shutil
@@ -38,6 +39,7 @@ for f in Path(__file__).parent.glob('*.ets'):
         shutil.copy2(f,DEST/'entry/src/ohosTest/ets/test/Ability.test.ets')
     else: shutil.copy2(f,d/f.name)
 shutil.copy2(ROOT/'scripts/fixtures/cloud.json', DEST/'entry/src/main/resources/rawfile/qa-cloud.json')
+comic_fixtures.generate(DEST/'entry/src/main/resources/rawfile')
 cases=json.loads((ROOT/'scripts/fixtures/browser-profile.json').read_text())
 (DEST/'entry/src/main/resources/rawfile/qa-browser.json').write_text(json.dumps([{'api':c['api'],'expect':c['expect'],'rule':{**cases['baseRule'],**c['fields']}} for c in cases['cases']]))
 a=ets/'entryability/EntryAbility.ets'

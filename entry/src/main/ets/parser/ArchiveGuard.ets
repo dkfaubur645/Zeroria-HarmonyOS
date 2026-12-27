@@ -19,7 +19,8 @@ export class ArchiveGuard {
       !!part && part !== '..' && part !== '.' && part.length <= 255);
   }
 
-  static check(path: string, maxBytes: number = 512 * 1024 * 1024, maxFiles: number = 16000): string[] {
+  static check(path: string, maxBytes: number = 512 * 1024 * 1024, maxFiles: number = 16000,
+    limits?: Map<string,number>, maxFile: number = 256 * 1024 * 1024): string[] {
     const size = fs.statSync(path).size;
     if (size < 22 || size > maxBytes) throw new Error('压缩包为空或过大');
     const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
@@ -53,7 +54,7 @@ export class ArchiveGuard {
         const offset = view.getUint32(at + 42, true);
         total += unpacked;
         if (flags & 1 || (method !== 0 && method !== 8) || (mode && mode !== 0x4000 && mode !== 0x8000) ||
-          len > 2048 || total > maxBytes || unpacked > 256 * 1024 * 1024 || packed * 500 + 1048576 < unpacked ||
+          len > 2048 || total > maxBytes || unpacked > maxFile || (method === 0 && packed !== unpacked) || packed * 500 + 1048576 < unpacked ||
           at + 46 + len + extra + note > span) throw new Error('压缩包含加密、特殊文件或展开大小超限');
         const bytes = directory.slice(at + 46, at + 46 + len);
         const name = util.TextDecoder.create('utf-8').decodeToString(bytes);
@@ -64,7 +65,11 @@ export class ArchiveGuard {
           local.getUint16(8, true) !== method || local.getUint16(6, true) !== flags ||
           offset + 30 + len + local.getUint16(28, true) + packed > start) throw new Error('压缩包文件头冲突');
         for (let k = 0; k < len; k++) if (header[30 + k] !== bytes[k]) throw new Error('压缩包路径不一致');
+        if (!(flags & 8) && (local.getUint32(18,true) !== packed || local.getUint32(22,true) !== unpacked ||
+          local.getUint32(14,true) !== view.getUint32(at + 16,true))) throw new Error('压缩包文件长度或校验字段不一致');
+        if (name.endsWith('/') && unpacked) throw new Error('压缩包目录项异常');
         names.add(name);
+        if (!name.endsWith('/')) limits?.set(name,unpacked);
         if (!name.endsWith('/')) paths.push(name);
         at += 46 + len + extra + note;
       }

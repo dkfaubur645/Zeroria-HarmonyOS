@@ -167,6 +167,14 @@ export class LibraryStore {
           const item = new ChapterRecord(chapter.title ?? '', chapter.content ?? '');
           item.key = chapter.key;
           item.images = chapter.images;
+          item.imageWidth = chapter.imageWidth;
+          item.imageHeight = chapter.imageHeight;
+          item.originalPage = chapter.originalPage;
+          item.part = chapter.part;
+          item.remotePage = chapter.remotePage;
+          item.remoteChapter = chapter.remoteChapter;
+          item.remoteKey = chapter.remoteKey;
+          item.mediaSource = chapter.mediaSource;
           return item;
         });
     } catch (error) {

@@ -11,6 +11,14 @@ export class TextPosition {
 export class ChapterRecord {
   key?: string;
   images?: string[];
+  imageWidth?: number;
+  imageHeight?: number;
+  originalPage?: number;
+  part?: number;
+  mediaSource?: string;
+  remotePage?: number;
+  remoteChapter?: string;
+  remoteKey?: string;
   title: string = '';
   content: string = '';
 
@@ -18,6 +26,17 @@ export class ChapterRecord {
     this.title = title;
     this.content = content;
   }
+}
+
+export class ComicOptions {
+  mode: number = 0;
+  rtl: boolean = false;
+  quality: number = 1;
+  trim: boolean = false;
+  gap: number = 6;
+  brightness: number = 100;
+  volume: boolean = false;
+  speed: number = 0;
 }
 
 export class BookRecord {
@@ -33,6 +52,9 @@ export class BookRecord {
   splitMode?: number;
   splitKeyword?: string;
   comicKind?: string;
+  comicOptions?: ComicOptions;
+  comicFingerprint?: string;
+  comicOffset?: number;
   stableSource?: string;
   restoredFrom?: string;
   position?: TextPosition;

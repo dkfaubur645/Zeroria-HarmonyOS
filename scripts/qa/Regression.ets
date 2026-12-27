@@ -1,5 +1,6 @@
 import { OnlineBookService, OnlineDownloadCancelToken } from '../data/OnlineBookService';
 import { NovelReading, NovelPreferences } from '../data/NovelReading';
+import { ComicStorage } from '../data/ComicStorage';
 import { SourceCatalog, SourceTransfer } from '../data/SourceCatalog';
 import { SourceHealth, HealthRow } from '../data/SourceHealth';
 import { SourceProtocol } from '../data/SourceProtocol';
@@ -11,13 +12,15 @@ import { CloudLedger, CloudEvent } from '../data/CloudLedger';
 import { PrivateStore } from '../data/PrivateStore';
 import { common, Want } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { hilog } from '@kit.PerformanceAnalysisKit';
+import { FaultLogger, hilog } from '@kit.PerformanceAnalysisKit';
 import { http } from '@kit.NetworkKit';
 import { image } from '@kit.ImageKit';
 import { BookRecord, BookmarkRecord, NoteRecord, ChapterRecord, LibrarySnapshot, SyncTombstoneRecord } from '../model/Models';
 import { LibraryStore } from '../data/LibraryStore';
 
 import { OnlineBookExporter } from '../data/OnlineBookExporter';
+import { BookImporter } from '../parser/BookImporter';
+import { ComicArchive } from '../parser/ComicArchive';
 import { EpubParser } from '../parser/EpubParser';
 
 class BrowserCase {
@@ -38,12 +41,86 @@ export class Regression {
     }
     if (!LibraryStore.bookDirectory(ctx,'qa-1').startsWith(ctx.filesDir + '/qa_parity/')) throw new Error('Isolation');
     if (want.parameters?.parity === 'results') hilog.info(0x0000,'ZParity','%{public}s',Regression.results.slice(-24).join(' | '));
+    if (want.parameters?.parity === 'change') {
+      const sample = LibraryStore.load(ctx);
+      LibraryStore.commit(ctx,sample,'fixture');
+      Regression.report('change','revision=' + sample.revision);
+    }
+    if (want.parameters?.parity === 'faults') Regression.faults();
+    if (want.parameters?.parity === 'comic') Regression.comic(ctx);
+    if (want.parameters?.parity === 'archives') Regression.archives(ctx);
     if (want.parameters?.parity === 'novel') Regression.novel(ctx);
     if (want.parameters?.parity === 'sources') Regression.sources(ctx);
     if (want.parameters?.parity === 'files') Regression.files(ctx);
     if (want.parameters?.parity === 'seed') Regression.seed(ctx);
     if (want.parameters?.parity === 'probe') Regression.probe();
     if (want.parameters?.parity === 'check') Regression.check(ctx);
+  }
+
+  private static async faults(): Promise<void> {
+    try {
+      const faults = await FaultLogger.query(FaultLogger.FaultType.NO_SPECIFIC);
+      let found = 0;
+      for (const f of faults) {
+        if (f.timestamp < Date.now() - 3600000 || f.timestamp > Date.now() + 1000) continue;
+        const info = f.summary + ' ' + f.reason + ' ' + f.fullLog;
+        const frames = info.match(/(?:Index|LibraryStore|ComicReader|SourceCatalog|ComicArchive|BookImporter)\.ets:\d+(?::\d+)?/g);
+        Regression.report('local-fault','type=' + f.type + ' stale=' + info.includes('书库已更新') + ' loc=' +
+          (frames ? frames.slice(0,4).join(' ') : 'other'));
+        found++;
+      }
+      Regression.report('local-fault','count=' + found);
+    } catch (e) { Regression.report('local-fault','not available ' + String(e.code)); }
+  }
+
+  private static fixture(ctx: common.UIAbilityContext, root: string, name: string): string {
+    const path = root + '/' + name;
+    const bytes = ctx.resourceManager.getRawFileContentSync('qa-' + name);
+    const f = fs.openSync(path,fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+    try { fs.writeSync(f.fd,bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.length)); }
+    finally { fs.closeSync(f); }
+    return path;
+  }
+
+  private static async comic(ctx: common.UIAbilityContext): Promise<void> {
+    try {
+      const files = new ComicStorage(ctx);
+      const bytes = ctx.resourceManager.getRawFileContentSync('qa-picture.png');
+      await files.put('komga','qa',bytes);
+      const offline = await files.put('komga','qa',bytes,true);
+      const other = await files.put('xkcd','qa',bytes);
+      const released = files.clear('komga') > 0;
+      const kept = fs.accessSync(offline) && fs.accessSync(other) && files.find('komga','qa') === '';
+      const s = LibraryStore.load(ctx);
+      const comic = s.books.find((b: BookRecord): boolean => b.fileType === 'cbz');
+      Regression.report('comic','mode=' + comic?.comicOptions?.mode + ' page=' + comic?.currentChapterIndex +
+        ' released=' + released + ' kept=' + kept + ' local=' + (files.space()[0].bytes > 0));
+    } catch(e) { Regression.report('comic','error ' + String(e.message).slice(0,80)); }
+  }
+
+  static async archives(ctx: common.UIAbilityContext): Promise<void> {
+    const dir = ctx.cacheDir + '/qa_parity/fixture-pack';
+    try {
+      LibraryStore.ensureDirectory(dir);
+      const file = Regression.fixture(ctx,dir,'sample.cbz');
+      const invalid = Regression.fixture(ctx,dir,'broken.zip');
+      const bad = Regression.fixture(ctx,dir,'escape.zip');
+      const reject = await BookImporter.importSelection(ctx,[invalid,bad]);
+      const skip = async (): Promise<string> => 'skip';
+      const result = await BookImporter.importSelection(ctx,[file],skip);
+      const check = LibraryStore.load(ctx).books.find((b: BookRecord): boolean => b.fileType === 'cbz');
+      const pages = check ? LibraryStore.loadChapters(check) : [];
+      Regression.report('archives','rejected=' + reject.errors.length + ' pages=' + pages.length + ' widths=' +
+        pages.map((p: ChapterRecord): number => p.imageWidth ?? 0).join(',') + ' errors=' + (result.errors[0] ?? 'none').slice(0,100));
+      const duplicate = await BookImporter.importSelection(ctx,[file],skip);
+      const folder = dir + '/绘册';
+      LibraryStore.ensureDirectory(folder);
+      const original = Regression.fixture(ctx,folder,'picture.png');
+      const imported = await BookImporter.importSelection(ctx,[folder],skip,true);
+      Regression.report('folder','duplicateSkipped=' + (!duplicate.books.length && !duplicate.errors.length) +
+        ' preserved=' + fs.accessSync(original) + ' count=' + imported.books.length + ' errors=' + (imported.errors[0] ?? 'none').slice(0,90));
+    } catch (e) { Regression.report('archives','failure ' + String(e.message).slice(0,96)); }
+    finally { LibraryStore.deleteRecursively(dir); }
   }
 
   static async novel(ctx: common.UIAbilityContext): Promise<void> {

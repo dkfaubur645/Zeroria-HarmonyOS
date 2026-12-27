@@ -21,7 +21,7 @@ const fileIo = {
   },
   readSync:(fd,b,opts)=>fs.readSync(fd,Buffer.from(b),0,opts?.length??b.byteLength,opts?.offset??null),
   fsyncSync:fs.fsyncSync, closeSync:f=>fs.closeSync(f.fd??f),statSync:p=>typeof p==='number'?fs.fstatSync(p):fs.statSync(p),
-  listFileSync:fs.readdirSync,copyFileSync:fs.copyFileSync,renameSync:fs.renameSync,unlinkSync:fs.unlinkSync,rmdirSync:fs.rmdirSync
+  lstatSync:fs.lstatSync,listFileSync:fs.readdirSync,copyFileSync:fs.copyFileSync,renameSync:fs.renameSync,unlinkSync:fs.unlinkSync,rmdirSync:fs.rmdirSync
 };
 const app = new Map();
 global.AppStorage ??= {get:k=>app.get(k),setOrCreate:(k,v)=>app.set(k,v)};
@@ -36,7 +36,7 @@ const asset={
 const kits={
   '@kit.AbilityKit':{},'@kit.ArkData':{},'@kit.ArkWeb':{},'@kit.NetworkKit':{},'@kit.ImageKit':{},
   '@kit.BasicServicesKit':{},'@kit.BackgroundTasksKit':{},'@kit.AssetStoreKit':{asset},
-  '@kit.CoreFileKit': {fileIo,hash:{hash:async p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex')}},
+  '@kit.CoreFileKit': {fileIo,statfs:{getFreeSizeSync:()=>2**38},hash:{hash:async p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex')}},
   '@kit.ArkTS':{util:{TextDecoder:{create:enc=>({decodeToString:b=>new TextDecoder(enc).decode(b)})},
     TextEncoder:class{ encodeInto(s){return new TextEncoder().encode(s)} },
     Base64Helper:class{ decodeSync(s){return Buffer.from(s,'base64')} encodeToStringSync(b){return Buffer.from(b).toString('base64')} },

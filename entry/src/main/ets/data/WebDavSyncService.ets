@@ -535,7 +535,7 @@ export class WebDavSyncService {
     manifest.folders = previous.folders;
     for (let index = 0; index < snapshot.books.length; index++) {
       const book = snapshot.books[index];
-      if (book.downloadComplete === false) continue;
+      if (book.downloadComplete === false || !this.legacyBook(book)) continue;
       if (book.syncContentHash.length === 0 || !(await client.exists(`${SYNC_ROOT}objects/${book.syncContentHash}.zip`))) {
         const archive = await this.createArchive(book);
         if (!(await client.exists(`${SYNC_ROOT}objects/${archive.sha256}.zip`))) {
@@ -550,13 +550,13 @@ export class WebDavSyncService {
     }
     snapshot.bookmarks.forEach((bookmark: BookmarkRecord): void => {
       const book = snapshot.books.find((item: BookRecord): boolean => item.id === bookmark.bookId);
-      if (book !== undefined && book.downloadComplete !== false) {
+      if (book !== undefined && book.downloadComplete !== false && this.legacyBook(book)) {
         manifest.bookmarks.push(this.bookmarkToSync(bookmark, book.syncId));
       }
     });
     snapshot.notes.forEach((note: NoteRecord): void => {
       const book = snapshot.books.find((item: BookRecord): boolean => item.id === note.bookId);
-      if (book !== undefined && book.downloadComplete !== false) {
+      if (book !== undefined && book.downloadComplete !== false && this.legacyBook(book)) {
         manifest.notes.push(this.noteToSync(note, book));
       }
     });
@@ -912,6 +912,10 @@ export class WebDavSyncService {
     local.updatedAt = remote.updatedAt;
     local.syncUpdatedAt = remote.updatedAt;
     local.syncContentHash = remote.contentHash;
+  }
+
+  private legacyBook(book: BookRecord): boolean {
+    return !['remote-manga','cbz','zip','images'].includes(book.fileType.toLowerCase());
   }
 
   private bookToSync(book: BookRecord): SyncBook {

@@ -4,6 +4,7 @@ import { BookRecord, LibrarySnapshot, ChapterRecord, NoteRecord, BookmarkRecord,
 import { LibraryStore } from './LibraryStore';
 import { ShelfService } from './ShelfService';
 import { OnlineBookExporter } from './OnlineBookExporter';
+import { ComicArchive } from '../parser/ComicArchive';
 import { BookImporter } from '../parser/BookImporter';
 import { EpubParser } from '../parser/EpubParser';
 import { ChapterSplitMode, TxtParser } from '../parser/TxtParser';
@@ -89,8 +90,8 @@ export class LocalFiles {
     const s = LibraryStore.load(context);
     const book = s.books.find((b: BookRecord): boolean => b.id === id);
     if (!book) throw new Error('书籍不存在');
-    const ext = book.fileType.startsWith('epub') ? 'epub' : book.fileType;
-    if (!['txt','epub'].includes(ext)) throw new Error('请从导入入口关联此格式');
+    const ext = book.fileType.startsWith('epub') ? 'epub' : book.fileType === 'images' ? 'cbz' : book.fileType;
+    if (!['txt','epub','cbz','zip'].includes(ext)) throw new Error('请从导入入口关联此格式');
     const options = new picker.DocumentSelectOptions();
     options.maxSelectNumber = 1;
     options.fileSuffixFilters = ['原文件|.' + ext];
@@ -104,6 +105,7 @@ export class LocalFiles {
       let parsed: ParsedBook;
       if (ext === 'txt') parsed = TxtParser.parse(BookImporter.decodeTextFile(path), book.title,
         (book.splitMode ?? 0) as ChapterSplitMode, book.splitKeyword ?? '');
+      else if (ext === 'cbz' || ext === 'zip') parsed = await ComicArchive.parse(path,dir,book.title,book.fileType);
       else parsed = await EpubParser.parse(path, dir + '/extract', book.title, dir + '/media');
       if (!old.length || old.length !== parsed.chapters.length) throw new Error('章节数不一致，请另行导入并比较两本书');
       for (let i = 0; i < old.length; i++) {
