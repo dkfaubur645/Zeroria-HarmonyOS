@@ -1,6 +1,8 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
-import { util } from '@kit.ArkTS';
+import { DataCodec } from './DataCodec';
+import { TextAnchors } from './TextAnchors';
+import { CloudLedger } from './CloudLedger';
 import {
   BackupBookRecord,
   BackupDocument,
@@ -8,6 +10,9 @@ import {
   BookmarkRecord,
   ChapterRecord,
   LibrarySnapshot,
+  ReaderSettings,
+  DailyReadingRecord,
+  TextPosition,
   NoteRecord
 } from '../model/Models';
 import { LibraryStore } from './LibraryStore';
@@ -26,11 +31,13 @@ export class BackupPreview {
 }
 
 export class BackupService {
-  static async exportBackup(context: common.UIAbilityContext, snapshot: LibrarySnapshot): Promise<void> {
+  static readonly MAX_BYTES: number = 64 * 1024 * 1024;
+
+  static document(snapshot: LibrarySnapshot): BackupDocument {
     const document = new BackupDocument();
     document.exportedAt = Date.now();
-    document.settings = snapshot.settings;
-    document.dailyReading = snapshot.dailyReading;
+    document.settings = BackupService.settings(snapshot.settings);
+    document.dailyReading = snapshot.dailyReading.map(BackupService.daily);
     document.readingGoalMinutes = snapshot.readingGoalMinutes;
     document.bookshelfBackgroundOpacity = snapshot.bookshelfBackgroundOpacity;
     document.bookshelfGridMode = snapshot.bookshelfGridMode;
@@ -52,6 +59,16 @@ export class BackupService {
       document.books.push(item);
     });
 
+    return document;
+  }
+
+  static async exportBackup(context: common.UIAbilityContext, snapshot: LibrarySnapshot): Promise<string> {
+    const document = BackupService.document(snapshot);
+    const complete = document.books.filter((entry: BackupBookRecord): boolean => !BackupService.missing(entry));
+    if (complete.some((entry: BackupBookRecord): boolean => entry.book.downloadComplete !== false &&
+      entry.chapters.length !== entry.book.totalChapters)) throw new Error('本机部分章节不完整，请先检查书籍');
+    const bytes = DataCodec.encode(JSON.stringify(document));
+    if (bytes.length > BackupService.MAX_BYTES) throw new Error('备份超过 64 MiB，请使用云端书架按书同步');
     const options = new picker.DocumentSaveOptions();
     options.newFileNames = [`Zeroria-backup-${BackupService.dateName()}.json`];
     options.fileSuffixChoices = ['JSON 备份|.json'];
@@ -61,10 +78,13 @@ export class BackupService {
     }
     const file = fs.openSync(uris[0], fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
     try {
-      fs.writeSync(file.fd, JSON.stringify(document));
+      if (fs.writeSync(file.fd,bytes.buffer) !== bytes.length) throw new Error('备份写入不完整，请检查可用空间');
+      fs.fsyncSync(file.fd);
     } finally {
       fs.closeSync(file);
     }
+    const omitted = snapshot.books.length - complete.length;
+    return '已备份 ' + complete.length + ' 本文字书' + (omitted > 0 ? '，另有 ' + omitted + ' 本漫画或缺正文书籍未包含内容' : '');
   }
 
   static async preview(context: common.UIAbilityContext): Promise<BackupPreview> {
@@ -78,12 +98,12 @@ export class BackupService {
   }
 
   static inspect(text: string, snapshot: LibrarySnapshot): BackupPreview {
-    const document = JSON.parse(text) as BackupDocument;
+    const document = JSON.parse(DataCodec.json(DataCodec.encode(text),BackupService.MAX_BYTES)) as BackupDocument;
     if (!document || !Array.isArray(document.books) || document.books.length > 10000) {
       throw new Error('未找到有效的书库清单');
     }
     if (document.schema || document.kind) throw new Error('这是 WebDAV 同步数据，请使用云端书架');
-    if (document.version === 2 || (document.books.length > 0 && !document.books[0].book &&
+    if (document.version === 2 || (document.books.length > 0 && document.books[0] && !document.books[0].book &&
       !document.books[0].chapters)) {
       throw new Error('Android 书架备份只含资料和阅读记录，缺少正文和图片。请使用 WebDAV 同步');
     }
@@ -93,11 +113,21 @@ export class BackupService {
     result.revision = snapshot.revision;
     const ids = new Set<string>();
     document.books.forEach((entry: BackupBookRecord): void => {
-      const book = entry.book;
-      if (!book || !book.id || ids.has(book.id) || typeof book.title !== 'string' || !book.title.trim() ||
+      const book = entry?.book;
+      if (!book || typeof book.id !== 'string' || !book.id || ids.has(book.id) ||
+        (book.syncId !== undefined && typeof book.syncId !== 'string') ||
+        (book.fileType !== undefined && typeof book.fileType !== 'string') ||
+        (book.category !== undefined && typeof book.category !== 'string') ||
+        (book.description !== undefined && typeof book.description !== 'string') ||
+        (book.downloadComplete !== undefined && typeof book.downloadComplete !== 'boolean') ||
+        !BackupService.validCount(book.totalChapters) || !BackupService.validCount(book.currentChapterIndex) ||
+        !BackupService.validCount(book.currentPageIndex) || !BackupService.validNumber(book.scrollOffset) ||
+        !BackupService.validNumber(book.pinnedAt) || !BackupService.validNumber(book.finishedAt) ||
+        !BackupService.validNumber(book.createdAt) || !BackupService.validNumber(book.updatedAt) || book.subscription || typeof book.title !== 'string' || !book.title.trim() ||
         typeof book.author !== 'string' || !Array.isArray(entry.chapters) || entry.chapters.length > 50000) {
         throw new Error('备份中的书籍标识或目录异常');
       }
+      LibraryStore.assertId(book.id);
       ids.add(book.id);
       if (entry.chapters.some((c: ChapterRecord): boolean => !c || typeof c.content !== 'string' ||
         typeof c.title !== 'string' || !c.content.trim())) throw new Error('章节损坏，未恢复任何书籍');
@@ -105,18 +135,74 @@ export class BackupService {
         result.missing++;
         return;
       }
+      if (!/^(?:online-)?(?:epub|txt)$/i.test(book.fileType || 'txt')) throw new Error('备份包含不能恢复的书籍类型');
       if (book.downloadComplete !== false && book.totalChapters > 0 && entry.chapters.length !== book.totalChapters) {
         throw new Error('章节数量不匹配，未恢复任何书籍');
       }
       if (BackupService.candidates(snapshot, book).length > 0) result.conflicts++;
     });
     if (document.notes !== undefined && (!Array.isArray(document.notes) ||
-      document.notes.some((n: NoteRecord): boolean => !n || !ids.has(n.bookId) || typeof n.noteText !== 'string'))) {
+      document.notes.some((n: NoteRecord): boolean => !n || !ids.has(n.bookId) || typeof n.noteText !== 'string' ||
+        !BackupService.validCount(n.chapterIndex) || !BackupService.validCount(n.paragraphIndex) ||
+        (n.color !== undefined && typeof n.color !== 'string') ||
+        (n.selectedText !== undefined && typeof n.selectedText !== 'string') ||
+        !Number.isSafeInteger(n.textStartOffset ?? -1) || !Number.isSafeInteger(n.textEndOffset ?? -1)))) {
       throw new Error('备份的笔记记录无效');
     }
     if (document.bookmarks !== undefined && (!Array.isArray(document.bookmarks) ||
-      document.bookmarks.some((b: BookmarkRecord): boolean => !b || !ids.has(b.bookId)))) throw new Error('备份的书签记录无效');
+      document.bookmarks.some((b: BookmarkRecord): boolean => !b || !ids.has(b.bookId) ||
+        !BackupService.validCount(b.chapterIndex) || !BackupService.validCount(b.pageIndex) ||
+        !BackupService.validNumber(b.scrollOffset) || (b.summary !== undefined && typeof b.summary !== 'string') ||
+        (b.chapterTitle !== undefined && typeof b.chapterTitle !== 'string')))) throw new Error('备份的书签记录无效');
+    if (document.settings !== undefined) document.settings = BackupService.settings(document.settings);
+    if (document.dailyReading !== undefined) {
+      if (!Array.isArray(document.dailyReading)) throw new Error('阅读时长格式无效');
+      document.dailyReading = document.dailyReading.map(BackupService.daily);
+    }
+    if ((document.userName !== undefined && typeof document.userName !== 'string') ||
+      !BackupService.validNumber(document.readingGoalMinutes) || !BackupService.validNumber(document.bookshelfBackgroundOpacity) ||
+      !BackupService.validCount(document.bookshelfSortMode)) throw new Error('备份中的个人设置格式无效');
     return result;
+  }
+
+  private static validCount(n?: number): boolean {
+    return n === undefined || (Number.isSafeInteger(n) && n >= 0);
+  }
+
+  private static validNumber(n?: number): boolean {
+    return n === undefined || (Number.isFinite(n) && n >= 0);
+  }
+
+  private static daily(src: DailyReadingRecord): DailyReadingRecord {
+    if (!src || typeof src.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(src.date) ||
+      !Number.isSafeInteger(src.readingMillis) || src.readingMillis < 0 || !BackupService.validNumber(src.createdAt)) {
+      throw new Error('备份中的时长记录无效');
+    }
+    const result = new DailyReadingRecord(src.date,src.readingMillis);
+    result.syncId = CloudLedger.validId(src.syncId) ? src.syncId : '';
+    result.createdAt = src.createdAt ?? 0;
+    return result;
+  }
+
+  private static settings(src: ReaderSettings): ReaderSettings {
+    if (!src || typeof src !== 'object' || Array.isArray(src)) throw new Error('排版设置无效');
+    const clean = new ReaderSettings();
+    const incoming = JSON.parse(JSON.stringify(src)) as Record<string,number>;
+    const record = JSON.parse(JSON.stringify(clean)) as Record<string,number>;
+    for (const k of Object.keys(record)) {
+      if (incoming[k] === undefined) continue;
+      if (!Number.isFinite(incoming[k])) throw new Error('排版数值无效');
+      record[k] = incoming[k];
+    }
+    clean.fontMode = Math.max(0,Math.min(2,Math.floor(record['fontMode'])));
+    clean.themeMode = Math.floor(record['themeMode']);
+    clean.firstLineIndent = Math.max(0,Math.min(8,record['firstLineIndent']));
+    clean.lineHeight = record['lineHeight'];
+    clean.pageMargin = record['pageMargin'];
+    clean.paragraphGap = Math.max(0,Math.min(60,record['paragraphGap']));
+    clean.textSize = record['textSize'];
+    clean.readMode = record['readMode'];
+    return clean;
   }
 
   private static missing(entry: BackupBookRecord): boolean {
@@ -147,8 +233,12 @@ export class BackupService {
       const chosen = mode === 'replace' && matches.length === 1 ? matches[0] : undefined;
       if (matches.length && mode === 'replace' && (!chosen || replaced.has(chosen.id) ||
         (!item.book.syncId || chosen.syncId !== item.book.syncId) &&
-        chosen.restoredFrom !== item.book.id && chosen.id !== item.book.id)) {
+        chosen.restoredFrom !== item.book.id && (chosen.id !== item.book.id || chosen.createdAt !== item.book.createdAt))) {
         throw new Error('无法唯一确认同名书，请改用保留两本或跳过冲突');
+      }
+      if (chosen && (chosen.subscription || !/^(?:online-)?(?:epub|txt)$/i.test(chosen.fileType) ||
+        chosen.syncId?.startsWith('private-') || (item.book.downloadComplete === false && chosen.downloadComplete))) {
+        throw new Error('无法用此备份替换该书，请选择保留两本或跳过冲突');
       }
       const id = chosen?.id ?? LibraryStore.unique('restore');
       if (chosen) replaced.add(id);
@@ -158,7 +248,18 @@ export class BackupService {
       book.originalFilePath = chosen?.originalFilePath ?? '';
       book.coverPath = chosen?.coverPath;
       book.downloadKey = chosen?.downloadKey ?? '';
-      book.syncId = chosen?.syncId || LibraryStore.unique('local');
+      const sync = item.book.syncId;
+      const reusable = CloudLedger.validId(sync) && sync.length <= 128 && !sync.startsWith('private-') &&
+        !snapshot.books.some((b: BookRecord): boolean => b.syncId === sync);
+      book.syncId = chosen?.syncId || (reusable ? sync : LibraryStore.unique('local'));
+      // Associations can come only from an already matched local copy.
+      book.groupId = chosen?.groupId;
+      book.favorite = chosen?.favorite;
+      book.lastReadAt = chosen?.lastReadAt;
+      book.origin = chosen?.origin;
+      book.stableSource = chosen?.stableSource;
+      book.downloadPreferences = chosen?.downloadPreferences;
+      book.downloadSourceVersion = chosen?.downloadSourceVersion;
       book.downloadRevision = (chosen?.downloadRevision ?? 0) + 1;
       book.chapterFilePath = LibraryStore.generation(context, id) + '/chapters.json';
       book.totalChapters = book.downloadComplete ? item.chapters.length : Math.max(item.chapters.length, book.totalChapters);
@@ -167,6 +268,12 @@ export class BackupService {
       book.updatedAt = Date.now();
       book.syncUpdatedAt = book.updatedAt;
       const chapters = item.chapters.map((c: ChapterRecord): ChapterRecord => new ChapterRecord(c.title, c.content));
+      const at = chapters[book.currentChapterIndex];
+      const display = item.book.position?.offset ?? 0;
+      const offset = display - TextAnchors.prefix(at);
+      if (Number.isSafeInteger(display) && display > 0 && offset >= 0 && offset <= TextAnchors.body(at).length) {
+        book.position = TextAnchors.capture(at,offset);
+      }
       LibraryStore.saveChapters(book.chapterFilePath, chapters);
       if (LibraryStore.loadChapters(book).length !== item.chapters.length) throw new Error('写入章节失败');
       idMap.set(item.book.id, id);
@@ -244,11 +351,11 @@ export class BackupService {
     const file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
     try {
       const stat = fs.statSync(file.fd);
-      if (stat.size < 2 || stat.size > 64 * 1024 * 1024) throw new Error('文件为空或超过 64 MiB，请改用 WebDAV');
+      if (stat.size < 2 || stat.size > BackupService.MAX_BYTES) throw new Error('文件为空或超过 64 MiB，请改用 WebDAV');
       const buffer = new ArrayBuffer(stat.size);
       const length = fs.readSync(file.fd, buffer);
       if (length !== stat.size) throw new Error('备份读取不完整');
-      return util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buffer, 0, length));
+      return DataCodec.text(new Uint8Array(buffer,0,length));
     } finally {
       fs.closeSync(file);
     }
@@ -272,6 +379,10 @@ export class BackupService {
     book.currentChapterIndex = source.currentChapterIndex;
     book.currentPageIndex = source.currentPageIndex;
     book.scrollOffset = source.scrollOffset;
+    if (source.position && Number.isSafeInteger(source.position.offset) && source.position.offset > 0) {
+      book.position = new TextPosition();
+      book.position.offset = source.position.offset;
+    }
     book.pinnedAt = source.pinnedAt;
     book.finishedAt = source.finishedAt;
     book.createdAt = source.createdAt;

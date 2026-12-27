@@ -3,6 +3,7 @@
     "pages/Index",
     "pages/Browser",
     "pages/OnlineReader",
-    "pages/ComicHub"
+    "pages/ComicHub",
+    "pages/CloudShelf"
   ]
 }

@@ -113,7 +113,7 @@ export class ComicArchive {
       width > 20000 || height > 64000 || width * height > 80000000) throw new Error('图片尺寸无效或过大');
   }
 
-  private static async prepare(path: string, dir: string, i: number): Promise<ChapterRecord[]> {
+  static async prepare(path: string, dir: string, i: number): Promise<ChapterRecord[]> {
     const fh = fs.openSync(path,fs.OpenMode.READ_ONLY);
     const pages: ChapterRecord[] = [];
     try {

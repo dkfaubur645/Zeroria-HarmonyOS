@@ -1,0 +1,108 @@
+'use strict';
+// Both the legacy and v2 protocols share one directory. Fail closed on a stale preview.
+const assert=require('node:assert/strict'), fs=require('node:fs');
+const {load,context}=require('./qa/runtime.cjs');
+const {config,root,encode}=require('./qa/dav.cjs');
+const {WebDavSyncService:D,WebDavClient:Client}=load('data/WebDavSyncService');
+const {LibraryStore:S}=load('data/LibraryStore');
+const {CloudIdentity}=load('data/CloudIdentity');
+const {CloudLegacy}=load('data/CloudLegacy');
+const {CloudLedger}=load('data/CloudLedger');
+const {BookRecord,ChapterRecord}=load('model/Models');
+const {DataCodec:C}=load('data/DataCodec');
+const c=context(), own=config('legacy'), service=new D(c);
+const manifest=root+'manifest.json', history=root+'history/previous-manifest.json';
+const initial=encode({schema:1,updatedAt:1,extra:{peer:'future'},books:[
+  {syncId:'unrecognized',fileType:'future-format',title:'未来格式',peerField:4}
+],tombstones:[]});
+const files=new Map([[manifest,initial]]), calls=[];
+const etag=()=>'"'+C.hash(files.get(manifest))+'"';
+let failure='';
+Client.prototype.request=async function(verb,key,body,depth,destination,conditional) {
+  calls.push([verb,key]);
+  const reply=(code,data=new Uint8Array(),headers='')=>({code,data,headers});
+  if(verb==='PROPFIND') {
+    if(failure==='login') return reply(200,C.encode('<html>Sign in</html>'));
+    return reply(207,C.encode('<d:multistatus xmlns:d="DAV:"><d:response><d:href>/</d:href></d:response></d:multistatus>'));
+  }
+  if(verb==='GET') return files.has(key)?reply(200,files.get(key)):reply(404);
+  if(verb==='HEAD') return files.has(key)?reply(200,undefined,JSON.stringify({etag:etag()})):reply(404);
+  if(verb==='MKCOL') return reply(405);
+  if(verb==='PUT') {
+    if(key===manifest) {
+      assert.equal(conditional,etag());
+      if(failure==='race') return reply(412);
+      if(failure==='lost') return reply(200);
+    }
+    if(key.startsWith(root+'objects/')){
+      assert.equal(conditional,'*');assert.ok(!files.has(key));
+      if(failure==='short') body=body.subarray(0,20);
+    }
+    files.set(key,body.slice());return reply(201);
+  }
+  if(verb==='MOVE') {
+    assert.equal(destination,this.urlFor(history));
+    assert.ok(key.startsWith(history+'.cache-'));
+    files.set(history,files.get(key));files.delete(key);return reply(201);
+  }
+  assert.fail('Unexpected action '+verb);
+};
+async function main(){
+  const legacy=new CloudLegacy();
+  const comic={schema:1,books:[{
+    syncId:'public-comic',title:'漫画',author:'作者',fileType:'remote-manga',contentHash:'',totalChapters:1,
+    publicComic:{id:'1',source:'xkcd',chapters:[{id:'1',title:'章节',pages:1,url:'PRIVATE-URL',cookie:'PRIVATE-COOKIE'}]}
+  }],notes:[{bookSyncId:'public-comic',syncId:'old-note',noteText:'批注',location:'PRIVATE-LOCAL'}]};
+  const originalComic=encode(comic);
+  await legacy.preview({ledger:new CloudLedger(),legacy:async comics=>comics?originalComic:undefined});
+  const prepared=legacy.books.get('public-comic');
+  assert.equal(prepared.notes[0].noteText,'批注');
+  assert.ok(!JSON.stringify(prepared).includes('PRIVATE-'));
+  assert.deepEqual(encode(comic),originalComic);
+  console.log('OK importing only recognized public catalogue and annotation fields leaves legacy source data intact');
+  const s=S.load(c),b=Object.assign(new BookRecord(),{id:'sample',title:'本地小说',author:'匿名',fileType:'txt',totalChapters:1,createdAt:1});
+  b.chapterFilePath=S.generation(c,b.id)+'/chapters.json';
+  S.saveChapters(b.chapterFilePath,[new ChapterRecord('开始','旧清单兼容测试')]);
+  s.books.push(b);S.save(c,s);
+  failure='login';await assert.rejects(service.preview(own),/WebDAV 目录/);failure='';
+  const review=await service.preview(own);
+  await assert.rejects(service.sync(config('another'),review),/重新预览/);
+  files.set(manifest,encode({schema:1,books:[]}));
+  await assert.rejects(service.sync(own,review),/重新预览/);
+  files.set(manifest,initial);
+  s.userName='新昵称';S.save(c,s);
+  await assert.rejects(service.sync(own,review),/重新预览/);
+  assert.ok(calls.every(([v])=>['PROPFIND','GET','HEAD'].includes(v)));
+  assert.deepEqual(files.get(manifest),initial);
+  console.log('OK reject login page and stale legacy confirmation after changes to account, manifest or bookshelf, zero writes');
+  const original=S.load(c);
+  for(const fail of ['short','race','lost']){
+    failure=fail;
+    const again=await service.preview(own);
+    await assert.rejects(service.sync(own,again),fail==='short'?/正文回读/:fail==='race'?/另一台/:/云端回读/);
+    assert.deepEqual(S.load(c),original);assert.deepEqual(files.get(manifest),initial);
+    for(const name of [...files.keys()])if(name.startsWith(root+'objects/'))files.delete(name);
+  }
+  failure='';
+  const ready=await service.preview(own);
+  const saved=await service.sync(own,ready);
+  assert.deepEqual(files.get(history),initial);
+  assert.equal(saved.books.length,1);
+  const current=JSON.parse(C.text(files.get(manifest)));
+  assert.equal(current.books.length,2);assert.equal(current.books[1].peerField,4);
+  assert.equal(current.extra.peer,'future');
+  assert.ok(files.has(root+'objects/'+current.books[0].contentHash+'.zip'));
+  const other=context();
+  try {
+    const read=new D(other);
+    const synced=await read.sync(own,await read.preview(own));
+    assert.equal(synced.books.length,1);
+    assert.equal(S.loadChapters(synced.books[0])[0].content,'旧清单兼容测试');
+  } finally {other.cleanup();}
+  const sentinel=files.get(manifest);
+  CloudIdentity.choose(CloudIdentity.account(own));
+  await assert.rejects(service.sync(own,ready),/已启用/);
+  assert.deepEqual(files.get(manifest),sentinel);
+  console.log('OK lost writes, conditional conflict, v1 first round trip, unknown extensions retained and v2 write barrier');
+}
+main().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>c.cleanup());

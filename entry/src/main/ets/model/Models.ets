@@ -59,6 +59,7 @@ export class BookRecord {
   comicOptions?: ComicOptions;
   subscription?: ComicSubscription;
   comicFingerprint?: string;
+  cloudPages?: number;
   comicOffset?: number;
   stableSource?: string;
   restoredFrom?: string;
@@ -139,6 +140,7 @@ export class DailyReadingRecord {
 }
 
 export class SyncTombstoneRecord {
+  account?: string;
   type: string = '';
   syncId: string = '';
   deletedAt: number = 0;
@@ -165,6 +167,8 @@ export class LibrarySnapshot {
   comics: ShelfSection = new ShelfSection();
   revision: number = 0;
   operationId: string = '';
+  cloudEpoch: string = '';
+  cloudOwners: Record<string,string> = {};
   books: Array<BookRecord> = new Array<BookRecord>();
   bookmarks: Array<BookmarkRecord> = new Array<BookmarkRecord>();
   notes: Array<NoteRecord> = new Array<NoteRecord>();

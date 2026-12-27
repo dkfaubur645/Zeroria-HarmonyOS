@@ -150,6 +150,29 @@ export class OnlineBookExporter {
     OnlineBookExporter.writeStoredZip(destination,entries);
   }
 
+  static writeCloudPayload(destination: string,root: string,files: string[]): void {
+    const entries: ZipEntryInfo[] = [];
+    if (!files.includes('book.json') || files.length > 50003) throw new Error('待打包的云端书籍缺少目录或章节超限');
+    let total = 0;
+    const seen = new Set<string>();
+    for (const name of files) {
+      if ((name !== 'book.json' && !name.startsWith('payload/')) || name.includes('..') ||
+        name.includes('\\') || seen.has(name)) throw new Error('书籍归档路径无效');
+      seen.add(name);
+      const path = root + '/' + name;
+      total += fs.statSync(path).size;
+      if (total > 104857600) throw new Error('当前同步对象上限为 100 MiB');
+      entries.push(OnlineBookExporter.zipEntry(path,name));
+    }
+    OnlineBookExporter.writeStoredZip(destination,entries);
+  }
+
+  static writeCloudPages(destination: string, pages: string[]): void {
+    if (!pages.length || pages.length > 5000) throw new Error('图片页数超出云端支持范围');
+    const entries = pages.map((path: string,i: number): ZipEntryInfo => OnlineBookExporter.zipEntry(path,'p' + i));
+    OnlineBookExporter.writeStoredZip(destination,entries);
+  }
+
   private static writeStoredZip(path: string, entries: Array<ZipEntryInfo>): void {
     const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
     let offset = 0;

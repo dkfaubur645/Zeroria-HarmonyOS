@@ -51,7 +51,9 @@ import { BackupPreview, BackupService } from '../data/BackupService';
 import { OnlineBookService } from '../data/OnlineBookService';
 import { OnlineDownloadManager } from '../data/OnlineDownloadManager';
 import { OnlineDownloadState } from '../data/OnlineDownloadState';
-import { WebDavSyncService } from '../data/WebDavSyncService';
+import { CloudAction, CloudSession } from '../data/CloudSession';
+import { CloudIdentity } from '../data/CloudIdentity';
+import { LegacyReview, WebDavSyncService } from '../data/WebDavSyncService';
 
 class ReaderTextSegment {
   text: string;
@@ -546,6 +548,54 @@ struct Index {
   private noteSelectedText: string = '';
 
   private updateTimer:number = -1
+  private cloudTimer: number = -1;
+  private cloudVisible: boolean = true;
+  private autoSession?: CloudSession;
+  private lastCloudCheck: number = 0;
+  @State private selectedCloud: boolean = false;
+
+  private scheduleCloud(): void {
+    clearTimeout(this.cloudTimer);
+    if (!this.cloudVisible || !this.appInForeground || this.page !== 'shelf' || this.mainTab !== 'shelf' || this.utilityPage ||
+      this.webDavBusy || this.selecting || this.onboardingVisible) return;
+    this.cloudTimer = setTimeout((): void => { this.autoCloud(); },5000);
+  }
+
+  private async autoCloud(): Promise<void> {
+    if (!this.cloudVisible || !this.appInForeground || this.page !== 'shelf' || this.mainTab !== 'shelf' || this.utilityPage ||
+      this.webDavBusy || this.selecting || this.onboardingVisible || CloudSession.running() ||
+      Date.now() - this.lastCloudCheck < 5000) return;
+    try {
+      const active = CloudIdentity.active();
+      if (!active || !CloudIdentity.chosen(active)) return;
+      const config = new WebDavSyncService(this.context()).loadConfig();
+      if (!config.enabled || CloudIdentity.account(config) !== active) return;
+      const session = new CloudSession(this.context(),config);
+      if (!session.offline().state.auto) return;
+      this.lastCloudCheck = Date.now();
+      this.autoSession = session;
+      const v = await session.run(new CloudAction('automatic'));
+      this.webDavStatus = v.message;
+    } catch (_) {
+      this.webDavStatus = '自动同步暂未完成，已保留本机内容。可在云端书架检查并重试';
+    } finally {
+      if (this.autoSession && this.cloudVisible && this.page === 'shelf' && !this.utilityPage && !this.selecting) {
+        this.reloadLibrary();
+      }
+      this.autoSession = undefined;
+    }
+  }
+
+  private stopAutoCloud(): void {
+    clearTimeout(this.cloudTimer);
+    this.autoSession?.cancel();
+  }
+
+  onPageHide(): void {
+    this.cloudVisible = false;
+    this.stopAutoCloud();
+  }
+
   private checking:boolean=false
   @State private offer:BookRecord=new BookRecord()
   @State private countNew:number=0
@@ -585,7 +635,7 @@ struct Index {
       promptAction.showToast({message:'已开始追加新章节'})
     }else promptAction.showToast({message:'请等待当前下载完成'})
   }
-  aboutToDisappear():void {clearInterval(this.updateTimer)}
+  aboutToDisappear():void {clearInterval(this.updateTimer); this.cloudVisible = false; this.stopAutoCloud();}
   @Builder
   private updateSheet(){
     Column({space:18}){
@@ -604,7 +654,7 @@ struct Index {
     }.padding(24).width('100%')
   }
   aboutToAppear(): void {
-    this.updateTimer=setInterval(()=>this.checkBooks(),60000)
+    this.updateTimer=setInterval(()=>{ this.checkBooks(); this.scheduleCloud(); },60000)
     this.db = preferences.getPreferencesSync(this.context(),{name:'plaza'})
     this.curl=this.db.getSync('curl',false) as boolean
     this.fanqieWebEnabled = FanqieWeb.enabled(this.context());
@@ -623,6 +673,11 @@ struct Index {
   }
 
   onPageShow(): void {
+    this.cloudVisible = true;
+    if (this.utilityPage === 'webdav') {
+      try { this.loadWebDavConfig(); } catch (_) { this.webDavStatus = '请检查本机账号'; }
+    }
+    this.scheduleCloud();
     this.updateNavigationMaterial();
     this.onDownloadedChaptersChanged();
     this.onOpenLocalBookRequested();
@@ -677,6 +732,8 @@ struct Index {
   }
 
   private onAppForegroundChanged(): void {
+    if (!this.appInForeground) this.stopAutoCloud();
+    else this.scheduleCloud();
     if (this.page !== 'reader') {
       return;
     }
@@ -807,6 +864,7 @@ struct Index {
   }
 
   private openUtility(page: string): void {
+    this.stopAutoCloud();
     this.moreMenuVisible = false;
     this.moreMenuProgress = 0;
     this.utilityPage = page;
@@ -912,11 +970,34 @@ struct Index {
 
   private loadWebDavConfig(): void {
     const config = new WebDavSyncService(this.context()).loadConfig();
+    this.selectedCloud = this.cloudChosen(config);
     this.webDavUrl = config.url;
     this.webDavUsername = config.username;
     this.webDavPassword = config.password;
     this.webDavStatus = config.lastStatus;
     this.webDavProgress = config.lastSyncAt > 0 && config.lastStatus === '同步完成' ? 100 : 0;
+  }
+
+  private cloudChosen(config: WebDavConfig): boolean {
+    try { return CloudIdentity.chosen(CloudIdentity.account(config)); } catch (_) { return false; }
+  }
+
+  private async cloudShelf(): Promise<void> {
+    try {
+      const config = this.webDavConfig();
+      CloudIdentity.base(config);
+      const service = new WebDavSyncService(this.context());
+      const old = service.loadConfig();
+      if (old.url !== config.url || old.username !== config.username || old.password !== config.password) {
+        this.webDavBusy = true;
+        try {
+          await service.test(config);
+          service.saveConfig(config);
+        } finally { this.webDavBusy = false; }
+      }
+      this.selectedCloud = this.cloudChosen(config);
+      await this.getUIContext().getRouter().pushUrl({url:'pages/CloudShelf'});
+    } catch (e) { this.webDavStatus = '打开失败，请检查地址、用户名和应用密码'; }
   }
 
   private webDavConfig(): WebDavConfig {
@@ -926,15 +1007,19 @@ struct Index {
     config.password = this.webDavPassword;
     config.enabled = config.url.length > 0;
     const saved = new WebDavSyncService(this.context()).loadConfig();
-    config.lastSyncAt = saved.lastSyncAt;
-    config.lastStatus = saved.lastStatus;
+    if (saved.url === config.url && saved.username === config.username) {
+      config.lastSyncAt = saved.lastSyncAt;
+      config.lastStatus = saved.lastStatus;
+    }
     return config;
   }
 
   private saveWebDav(): void {
     try {
       const service = new WebDavSyncService(this.context());
-      service.saveConfig(this.webDavConfig());
+      const config = this.webDavConfig();
+      service.saveConfig(config);
+      this.selectedCloud = this.cloudChosen(config);
       this.webDavStatus = '配置已保存';
       promptAction.showToast({ message: 'WebDAV 配置已保存' });
     } catch (error) {
@@ -953,23 +1038,15 @@ struct Index {
       const config = this.webDavConfig();
       await service.test(config);
       config.lastStatus = '连接成功';
-      service.saveConfig(config);
-      this.webDavStatus = '连接成功';
+      this.webDavStatus = '连接成功，保存后使用该账号';
     } catch (error) {
       this.webDavStatus = `连接失败：${ErrorText.from(error as BusinessError)}`;
-      try {
-        const config = this.webDavConfig();
-        config.lastStatus = this.webDavStatus;
-        new WebDavSyncService(this.context()).saveConfig(config);
-      } catch (saveError) {
-        // Keep the actionable connection error visible even if persisting the status fails.
-      }
     } finally {
       this.webDavBusy = false;
     }
   }
 
-  private async syncWebDav(confirmed: boolean = false): Promise<void> {
+  private async syncWebDav(review?: LegacyReview): Promise<void> {
     if (this.webDavBusy) {
       return;
     }
@@ -978,17 +1055,16 @@ struct Index {
     try {
       const service = new WebDavSyncService(this.context());
       const config = this.webDavConfig();
-      if (!confirmed) {
-        const summary = await service.preview(config);
+      if (!review) {
+        const preview = await service.preview(config);
         this.webDavStatus = '等待确认';
-        AlertDialog.show({ title: '旧版全量同步', message: summary,
+        AlertDialog.show({ title: '旧版全量同步', message: preview.summary,
           primaryButton: { value: '取消', action: (): void => { this.webDavStatus = '已取消'; } },
-          secondaryButton: { value: '继续同步', action: (): void => { this.syncWebDav(true); } }
+          secondaryButton: { value: '继续同步', action: (): void => { this.syncWebDav(preview); } }
         });
         return;
       }
-      service.saveConfig(config);
-      this.snapshot = await service.sync(config, (message: string, percent: number): void => {
+      this.snapshot = await service.sync(config,review, (message: string, percent: number): void => {
         this.webDavStatus = message;
         this.webDavProgress = percent;
       });
@@ -996,13 +1072,6 @@ struct Index {
       promptAction.showToast({ message: 'WebDAV 同步完成' });
     } catch (error) {
       this.webDavStatus = `同步失败：${ErrorText.from(error as BusinessError)}`;
-      try {
-        const config = this.webDavConfig();
-        config.lastStatus = this.webDavStatus;
-        new WebDavSyncService(this.context()).saveConfig(config);
-      } catch (saveError) {
-        // Keep the actionable sync error visible even if persisting the status fails.
-      }
     } finally {
       this.webDavBusy = false;
     }
@@ -1589,6 +1658,7 @@ struct Index {
   }
 
   private openBook(book: BookRecord): void {
+    this.stopAutoCloud();
     if (book.fileType === 'remote-manga') {
       if (book.subscription && book.stableSource) this.comicHub(book.stableSource);
       else promptAction.showToast({message:'请在漫画源管理中重新连接原来源'});
@@ -2500,8 +2570,8 @@ struct Index {
 
   private async exportBackup(): Promise<void> {
     try {
-      await BackupService.exportBackup(this.context(), this.snapshot);
-      promptAction.showToast({ message: '备份完成' });
+      const summary = await BackupService.exportBackup(this.context(),LibraryStore.load(this.context()));
+      promptAction.showToast({ message: summary });
     } catch (error) {
       const message = ErrorText.from(error as BusinessError);
       if (message.indexOf('cancel') < 0 && message.indexOf('Cancel') < 0) {
@@ -2593,6 +2663,7 @@ struct Index {
       this.currentBookId = '';
       this.chapters = [];
       this.reloadLibrary();
+      this.scheduleCloud();
     }, 185);
   }
 
@@ -2886,13 +2957,15 @@ struct Index {
     if (syncId === undefined || syncId.length === 0 || syncId.startsWith('private-')) {
       return;
     }
+    const account = CloudIdentity.deletionAccount();
     const existing = this.snapshot.syncTombstones.find((item: SyncTombstoneRecord): boolean =>
-      item.type === type && item.syncId === syncId);
+      (item.account ?? '') === account && item.type === type && item.syncId === syncId);
     if (existing !== undefined) {
       existing.deletedAt = Date.now();
       return;
     }
     const tombstone = new SyncTombstoneRecord();
+    tombstone.account = account;
     tombstone.type = type;
     tombstone.syncId = syncId;
     tombstone.deletedAt = Date.now();
@@ -3224,7 +3297,10 @@ struct Index {
       .animationDuration(240)
       .onChange((index: number) => {
         this.mainTab = this.tabs[index];
-        if(index===0) this.coverRevision++
+        if (index === 0) {
+          this.coverRevision++;
+          this.scheduleCloud();
+        } else this.stopAutoCloud();
       })
     } else {
       // Keep the previous official HDS integration exclusively for API 23–25 devices.
@@ -3255,7 +3331,10 @@ struct Index {
       .animationDuration(240)
       .onChange((index: number) => {
         this.mainTab = this.tabs[index];
-        if(index===0) this.coverRevision++
+        if (index === 0) {
+          this.coverRevision++;
+          this.scheduleCloud();
+        } else this.stopAutoCloud();
       })
     }
   }
@@ -3477,7 +3556,7 @@ struct Index {
           this.refreshCacheSummary();
           this.openUtility('cache');
         }, 'guide_home_cache')
-        this.HomeAction('备份数据', '导出书籍、进度、书签与笔记', () => {
+        this.HomeAction('备份数据', '明文 JSON，含文字章节、笔记、昵称和时长，不含原文件或漫画图片', () => {
           this.exportBackup();
         })
         this.HomeAction('恢复数据', '从 Zeroria JSON 备份恢复', () => {
@@ -3959,7 +4038,7 @@ struct Index {
         } else if (this.utilityPage === 'fanqie') {
           FanqieSettings({ tint:this.accent() })
         } else if (this.utilityPage === 'webdav') {
-          Text('同步目录和数据格式与安卓版本一致：NovelReaderSync/manifest.json（schema 1）、书籍对象包、阅读进度、书签和笔记可双向互通。')
+          Text('保存账号后可预览云端书架，为每台设备选择书籍和同步内容。建议使用 HTTPS 地址和独立应用密码。')
             .fontSize(14)
             .fontColor($r('app.color.ui_text_secondary'))
             .width('100%')
@@ -3974,6 +4053,7 @@ struct Index {
             .borderRadius(12)
             .onChange((value: string): void => {
               this.webDavUrl = value;
+              this.selectedCloud = false;
             })
           TextInput({ text: this.webDavUsername, placeholder: '用户名' })
             .height(48)
@@ -3986,6 +4066,7 @@ struct Index {
             .margin({ top: 10 })
             .onChange((value: string): void => {
               this.webDavUsername = value;
+              this.selectedCloud = false;
             })
           TextInput({ text: this.webDavPassword, placeholder: '应用密码' })
             .type(InputType.Password)
@@ -4028,16 +4109,25 @@ struct Index {
           }
           .width('100%')
           .margin({ top: 14 })
-          Button(this.webDavBusy ? '同步中…' : '立即双向同步')
+          Button(this.selectedCloud ? '打开云端书架' : '保存并预览云端书架')
+            .width('100%').height(48).fontColor($r('app.color.ui_text_on_accent'))
+            .backgroundColor(this.accent()).margin({top:12}).enabled(!this.webDavBusy)
+            .onClick((): void => { this.cloudShelf(); })
+          if (this.selectedCloud) {
+            Text('此账号已启用按书同步，旧版清单保留，不再写入。')
+              .fontSize(13).fontColor($r('app.color.ui_text_secondary')).margin({top:12})
+          } else {
+          Button(this.webDavBusy ? '同步中…' : '旧版全量同步')
             .width('100%')
             .height(48)
-            .fontColor($r('app.color.ui_text_on_accent'))
-            .backgroundColor(this.accent())
+            .fontColor($r('app.color.ui_text_primary'))
+            .backgroundColor($r('app.color.ui_surface_button'))
             .margin({ top: 10, bottom: 8 })
             .enabled(!this.webDavBusy)
             .onClick((): void => {
               this.syncWebDav();
             })
+          }
         } else if (this.utilityPage === 'profile') {
           Row({ space: 14 }) {
             if (this.hasAvatar()) {

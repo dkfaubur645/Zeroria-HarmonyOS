@@ -28,6 +28,7 @@ const coreFs = {
   listFileSync: fs.readdirSync,
   unlinkSync: fs.unlinkSync,
   rmdirSync: fs.rmdirSync,
+  lstatSync: fs.lstatSync,
   statSync: (file) => {
     const stat = fs.statSync(file);
     return { size: stat.size, mtime: stat.mtimeMs / 1000, isDirectory: () => stat.isDirectory() };

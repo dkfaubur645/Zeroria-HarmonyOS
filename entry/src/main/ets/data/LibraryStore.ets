@@ -24,7 +24,8 @@ export class LibraryStore {
   static save(context: common.UIAbilityContext, snapshot: LibrarySnapshot): void {
     const root = LibraryStore.rootDir(context);
     LibraryStore.ensureDirectory(root);
-    const current = LibraryStore.readSnapshot(`${root}/${LIBRARY_FILE}`);
+    const current = LibraryStore.readSnapshot(root + '/' + LIBRARY_FILE) ??
+      LibraryStore.readSnapshot(root + '/' + LIBRARY_FILE + '.bak');
     current?.books.forEach((stored: BookRecord): void => {
       const book = snapshot.books.find((item: BookRecord): boolean => item.id === stored.id);
       if (book !== undefined && (stored.downloadRevision ?? 0) > (book.downloadRevision ?? 0)) {
@@ -48,6 +49,8 @@ export class LibraryStore {
     const defaults = new ReaderSettings();
     if (!Number.isSafeInteger(snapshot.revision) || snapshot.revision < 0) snapshot.revision = 0;
     if (!snapshot.operationId) snapshot.operationId = '';
+    snapshot.cloudEpoch = snapshot.cloudEpoch ?? '';
+    snapshot.cloudOwners = snapshot.cloudOwners ?? {};
     if (snapshot.books === undefined) {
       snapshot.books = new Array<BookRecord>();
     }
@@ -213,8 +216,8 @@ export class LibraryStore {
 
   static deleteRecursively(path: string): void {
     try {
-      const stat = fs.statSync(path);
-      if (stat.isDirectory()) {
+      const stat = fs.lstatSync(path);
+      if (!stat.isSymbolicLink() && stat.isDirectory()) {
         const names = fs.listFileSync(path);
         names.forEach((name: string) => {
           LibraryStore.deleteRecursively(`${path}/${name}`);
@@ -277,6 +280,7 @@ export class LibraryStore {
   static commit(context: common.UIAbilityContext, next: LibrarySnapshot, reason: string, prepared: string = ''): void {
     const token = prepared || LibraryStore.checkpoint(context, reason, next.revision);
     if (LibraryStore.load(context).revision !== next.revision) throw new Error('书库已发生变化，请重试');
+    if (reason === 'restore' || reason === 'undo') next.cloudEpoch = LibraryStore.unique('restore');
     next.operationId = token;
     next.revision++;
     LibraryStore.writeAtomic(LibraryStore.rootDir(context) + '/' + LIBRARY_FILE, JSON.stringify(next), true);
@@ -321,6 +325,7 @@ export class LibraryStore {
       fs.renameSync(temporary, path);
     } finally {
       if (fs.accessSync(temporary)) LibraryStore.deleteRecursively(temporary);
+      if (keepBackup && fs.accessSync(path + '.bak.tmp')) LibraryStore.deleteRecursively(path + '.bak.tmp');
     }
   }
 

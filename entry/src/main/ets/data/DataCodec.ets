@@ -32,7 +32,7 @@ export class DataCodec {
     return DataCodec.hash(DataCodec.encode(input));
   }
 
-  static json(bytes: Uint8Array, max: number): string {
+  static json(bytes: Uint8Array, max: number, depth: number = 48): string {
     if (bytes.length === 0 || bytes.length > max) throw new Error('数据为空或超过大小限制');
     const text = DataCodec.text(bytes);
     // Scan string tokens first. JSON.parse alone would discard duplicate fields,
@@ -55,7 +55,7 @@ export class DataCodec {
         inside = -1;
       } else if (c === '"') inside = i;
       else if (c === '{' || c === '[') {
-        if (stack.length >= 48) throw new Error('JSON 嵌套过深');
+        if (stack.length >= depth) throw new Error('JSON 嵌套过深');
         stack.push(new Set<string>());
       } else if (c === '}' || c === ']') stack.pop();
     }

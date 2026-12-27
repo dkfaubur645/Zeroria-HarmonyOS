@@ -258,7 +258,8 @@ export class Pixiv {
         if (group) for (const key of Object.keys(group)) rows.push(group[key]);
       }
     } else {
-      const ids = Object.keys(result.body.illusts || {}).concat(Object.keys(result.body.manga || {}))
+      const empty: Record<string,PixItem> = {};
+      const ids = Object.keys(result.body.illusts || empty).concat(Object.keys(result.body.manga || empty))
         .filter((value: string): boolean => !!Pixiv.id(value)).sort((a: string,b: string): number => Number(b)-Number(a));
       const keys = ids.slice(page*24,page*24+24);
       if (!keys.length) return new ComicList();

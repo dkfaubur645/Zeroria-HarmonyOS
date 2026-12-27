@@ -1,3 +1,4 @@
+import { DavFixture } from './DavFixture';
 import { OnlineBookService, OnlineDownloadCancelToken } from '../data/OnlineBookService';
 import { NovelReading, NovelPreferences } from '../data/NovelReading';
 import { ComicStorage } from '../data/ComicStorage';
@@ -50,6 +51,11 @@ export class Regression {
     }
     if (!LibraryStore.bookDirectory(ctx,'qa-1').startsWith(ctx.filesDir + '/qa_parity/')) throw new Error('Isolation');
     if (want.parameters?.parity === 'results') hilog.info(0x0000,'ZParity','%{public}s',Regression.results.slice(-24).join(' | '));
+    const operation = String(want.parameters?.parity ?? '');
+    if (operation.startsWith('dav')) {
+      DavFixture.run(ctx,operation).then((v: string) => Regression.report(operation,v))
+        .catch((error: Error) => Regression.report(operation,'error ' + error.message.slice(0,110)));
+    }
     if (want.parameters?.parity === 'change') {
       const sample = LibraryStore.load(ctx);
       LibraryStore.commit(ctx,sample,'fixture');
