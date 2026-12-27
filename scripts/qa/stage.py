@@ -7,7 +7,7 @@ import shutil
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-DEST = ROOT / 'entry/build/parity-check/qa'
+DEST = ROOT / 'scripts/qa/build/parity-check/qa'
 if DEST.is_symlink() or DEST.resolve() != DEST:
     sys.exit('Invalid staging directory')
 DEST.mkdir(parents=True,exist_ok=True)
@@ -43,6 +43,7 @@ src=a.read_text()
 src="import { Regression } from '../qa/Regression';\n"+src
 src=src.replace("    this.handleReaderWant(want);", """    Regression.start(this.context, want);
     this.handleReaderWant(want);""")
+src=src.replace("      this.mainWindow = mainWindow;", "      this.mainWindow = mainWindow;\n      mainWindow.setWindowKeepScreenOn(true);")
 a.write_text(src)
 app=json.loads((DEST/'AppScope/app.json5').read_text())
 print('Isolated QA version',app['app']['versionName'])

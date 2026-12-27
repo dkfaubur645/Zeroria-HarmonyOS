@@ -27,6 +27,12 @@ export class BookRecord {
   fileType: string = '';
   category: string = '未分类';
   description: string = '';
+  groupId?: string;
+  favorite?: boolean;
+  lastReadAt?: number;
+  splitMode?: number;
+  splitKeyword?: string;
+  comicKind?: string;
   stableSource?: string;
   restoredFrom?: string;
   position?: TextPosition;
@@ -80,6 +86,8 @@ export class NoteRecord {
 }
 
 export class ReaderSettings {
+  fontMode: number = 0;
+  paragraphGap: number = 15;
   textSize: number = 19;
   lineHeight: number = 1.65;
   themeMode: number = 0;
@@ -106,7 +114,25 @@ export class SyncTombstoneRecord {
   deletedAt: number = 0;
 }
 
+export class ShelfGroup {
+  id: string = '';
+  name: string = '';
+  pinnedAt: number = 0;
+}
+
+export class ShelfSection {
+  grid: boolean = true;
+  sort: number = 0;
+  category: string = '全部';
+  group: string = '';
+  filter: string = '全部类型';
+  groups: ShelfGroup[] = [];
+}
+
 export class LibrarySnapshot {
+  activeShelf: string = 'novel';
+  novels: ShelfSection = new ShelfSection();
+  comics: ShelfSection = new ShelfSection();
   revision: number = 0;
   operationId: string = '';
   books: Array<BookRecord> = new Array<BookRecord>();

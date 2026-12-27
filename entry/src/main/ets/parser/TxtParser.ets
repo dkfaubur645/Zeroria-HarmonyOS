@@ -15,7 +15,7 @@ const CHINESE_NUMERAL = '一二三四五六七八九十百千万零〇两';
 
 export class TxtParser {
   static parse(text: string, fallbackTitle: string,
-    splitMode: ChapterSplitMode = ChapterSplitMode.DEFAULT): ParsedBook {
+    splitMode: ChapterSplitMode = ChapterSplitMode.DEFAULT, keyword: string = ''): ParsedBook {
     const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
     if (normalized.length === 0) {
       throw new Error('TXT 文件内容为空');
@@ -25,7 +25,10 @@ export class TxtParser {
     parsed.author = '本地 TXT';
     parsed.fileType = 'txt';
 
-    const matcher = TxtParser.patternForMode(splitMode);
+    const literal = keyword.trim();
+    if (literal.length > 32 || /[\r\n]/.test(literal)) throw new Error('关键词最多 32 字，不能换行');
+    const matcher = literal ? new RegExp('^[ \\t　]*(' + literal.replace(/[.*+?^\x24{}()|[\]\\]/g, '\\$&') +
+      '[^\\r\\n]{0,100})[ \\t　]*$', 'gm') : TxtParser.patternForMode(splitMode);
     let chapterStart = -1;
     let chapterTitle = '';
     let chapterNumber = 1;

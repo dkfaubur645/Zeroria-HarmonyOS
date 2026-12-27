@@ -141,7 +141,7 @@ export class BookImporter {
     book.syncContentHash = '';
   }
 
-  private static copyPickedFile(uri: string, destination: string): void {
+  static copyPickedFile(uri: string, destination: string): void {
     // Picker returns an authorized URI rather than an application sandbox path.
     // Open the URI first and copy by file descriptors so cloud/file-provider URIs work too.
     const source = fs.openSync(uri, fs.OpenMode.READ_ONLY);
@@ -158,7 +158,7 @@ export class BookImporter {
     }
   }
 
-  private static decodeTextFile(path: string): string {
+  static decodeTextFile(path: string): string {
     const stat = fs.statSync(path);
     if (stat.size === 0 || stat.size > 64 * 1024 * 1024) throw new Error('TXT 文件为空或大于 64 MiB');
     const buffer = new ArrayBuffer(stat.size);
@@ -193,7 +193,7 @@ export class BookImporter {
     return count;
   }
 
-  private static fileNameFromUri(uri: string): string {
+  static fileNameFromUri(uri: string): string {
     const cleanUri = uri.indexOf('?') >= 0 ? uri.substring(0, uri.indexOf('?')) : uri;
     const slash = cleanUri.lastIndexOf('/');
     const encoded = slash >= 0 ? cleanUri.substring(slash + 1) : cleanUri;

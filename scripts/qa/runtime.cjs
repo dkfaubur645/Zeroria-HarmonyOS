@@ -15,7 +15,10 @@ const fileIo = {
   OpenMode:{CREATE:1,WRITE_ONLY:2,TRUNC:4,READ_ONLY:8,READ_WRITE:16},
   accessSync:fs.existsSync, mkdirSync:(p,r)=>fs.mkdirSync(p,{recursive:r}),readTextSync:p=>fs.readFileSync(p,'utf8'),
   openSync:(p,m)=>({fd:fs.openSync(p,m&8?'r':m&16?'r+':'w')}),
-  writeSync:(fd,v)=>fs.writeSync(fd, typeof v==='string'?v:Buffer.from(v)),
+  writeSync:(fd,v)=>{
+    if (typeof v!=='string' && !(v instanceof ArrayBuffer)) throw Error('CoreFileKit requires a string or ArrayBuffer');
+    return fs.writeSync(fd,typeof v==='string'?v:Buffer.from(v));
+  },
   readSync:(fd,b,opts)=>fs.readSync(fd,Buffer.from(b),0,opts?.length??b.byteLength,opts?.offset??null),
   fsyncSync:fs.fsyncSync, closeSync:f=>fs.closeSync(f.fd??f),statSync:p=>typeof p==='number'?fs.fstatSync(p):fs.statSync(p),
   listFileSync:fs.readdirSync,copyFileSync:fs.copyFileSync,renameSync:fs.renameSync,unlinkSync:fs.unlinkSync,rmdirSync:fs.rmdirSync

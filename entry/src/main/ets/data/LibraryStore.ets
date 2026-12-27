@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { BookRecord, ChapterRecord, DailyReadingRecord, LibrarySnapshot, NoteRecord, ReaderSettings } from '../model/Models';
+import { BookRecord, ChapterRecord, DailyReadingRecord, LibrarySnapshot, NoteRecord, ReaderSettings, ShelfSection } from '../model/Models';
 import { OnlineDownloadState } from './OnlineDownloadState';
 
 const LIBRARY_FILE = 'library.json';
@@ -143,6 +143,15 @@ export class LibraryStore {
     if (snapshot.avatarPath === undefined) snapshot.avatarPath = '';
     if (snapshot.avatarHash === undefined) snapshot.avatarHash = '';
     if (snapshot.avatarUpdatedAt === undefined) snapshot.avatarUpdatedAt = 0;
+    if (snapshot.activeShelf !== 'comic') snapshot.activeShelf = 'novel';
+    if (!snapshot.novels) {
+      snapshot.novels = new ShelfSection();
+      snapshot.novels.grid = snapshot.bookshelfGridMode;
+      snapshot.novels.sort = snapshot.bookshelfSortMode;
+    }
+    if (!snapshot.comics) snapshot.comics = new ShelfSection();
+    if (!Number.isFinite(snapshot.settings.paragraphGap)) snapshot.settings.paragraphGap = 15;
+    if (!Number.isFinite(snapshot.settings.fontMode)) snapshot.settings.fontMode = 0;
     return snapshot;
   }
 

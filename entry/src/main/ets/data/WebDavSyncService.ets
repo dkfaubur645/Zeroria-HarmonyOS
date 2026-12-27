@@ -1008,7 +1008,9 @@ export class WebDavSyncService {
   private writeBytes(path: string, bytes: Uint8Array): void {
     const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
     try {
-      fs.writeSync(file.fd, bytes.buffer);
+      if (bytes.length && fs.writeSync(file.fd, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length)) !== bytes.length) {
+        throw new Error('数据写入不完整');
+      }
     } finally {
       fs.closeSync(file);
     }

@@ -14,14 +14,14 @@ class ZipEntryInfo {
 
 export class OnlineBookExporter {
   static async write(directory: string, title: string, author: string, description: string,
-    chapters: Array<ChapterRecord>, format: string): Promise<string> {
+    chapters: Array<ChapterRecord>, format: string, cover: string = '', mediaRoot: string = ''): Promise<string> {
     const normalizedFormat = format.toLowerCase() === 'epub' ? 'epub' : 'txt';
     const fileName = `${OnlineBookExporter.safeName(title)}.${normalizedFormat}`;
     const output = `${directory}/${fileName}`;
     if (normalizedFormat === 'txt') {
       OnlineBookExporter.writeTxt(output, title, author, description, chapters);
     } else {
-      await OnlineBookExporter.writeEpub(directory, output, title, author, description, chapters);
+      await OnlineBookExporter.writeEpub(directory, output, title, author, description, chapters, cover, mediaRoot);
     }
     return output;
   }
@@ -40,7 +40,7 @@ export class OnlineBookExporter {
   }
 
   private static async writeEpub(directory: string, output: string, title: string, author: string,
-    description: string, chapters: Array<ChapterRecord>): Promise<void> {
+    description: string, chapters: Array<ChapterRecord>, cover: string, mediaRoot: string): Promise<void> {
     const stage = `${directory}/epub_build`;
     LibraryStore.deleteRecursively(stage);
     LibraryStore.ensureDirectory(`${stage}/META-INF`);
@@ -57,18 +57,37 @@ export class OnlineBookExporter {
       const spine = new Array<string>();
       const nav = new Array<string>();
       const archiveEntries = new Array<ZipEntryInfo>();
+      let mediaCount = 0;
+      const embed = (file: string, isCover: boolean): string => {
+        if (!file || !mediaRoot || !file.startsWith(mediaRoot + '/') || file.includes('/../') ||
+          !fs.accessSync(file) || fs.statSync(file).size > 16 * 1024 * 1024 || mediaCount >= 2000) return '';
+        const data = OnlineBookExporter.readBytes(file);
+        const extension = data[0] === 0xff && data[1] === 0xd8 ? 'jpeg' :
+          data[0] === 0x89 && data[1] === 0x50 ? 'png' : data[0] === 0x47 && data[1] === 0x49 ? 'gif' :
+            data[0] === 0x52 && data[8] === 0x57 ? 'webp' : '';
+        if (!extension) return '';
+        const id = isCover ? 'cover' : 'picture' + mediaCount;
+        const name = 'Images/' + id + '.' + extension;
+        mediaCount++;
+        manifest.push('<item id="' + id + '" href="' + name + '" media-type="image/' + extension + '"' +
+          (isCover ? ' properties="cover-image"' : '') + '/>');
+        archiveEntries.push(OnlineBookExporter.zipEntry(file, 'OEBPS/' + name));
+        return '<p><img style="max-width:100%" src="../' + name + '" alt="插图"/></p>';
+      };
+      const hasCover = embed(cover, true).length > 0;
       chapters.forEach((chapter: ChapterRecord, index: number): void => {
         const id = `chapter${index + 1}`;
         const href = `Text/${id}.xhtml`;
         manifest.push(`<item id="${id}" href="${href}" media-type="application/xhtml+xml"/>`);
         spine.push(`<itemref idref="${id}"/>`);
         nav.push(`<li><a href="${href}">${OnlineBookExporter.xml(chapter.title)}</a></li>`);
+        const pictures = (chapter.images ?? []).map((path: string): string => embed(path, false)).join('');
         const paragraphs = chapter.content.split(/\n+/).filter((value: string): boolean => value.trim().length > 0)
           .map((value: string): string => `<p>${OnlineBookExporter.xml(value.trim())}</p>`).join('');
         OnlineBookExporter.writeText(`${stage}/OEBPS/${href}`,
           `<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml">` +
           `<head><title>${OnlineBookExporter.xml(chapter.title)}</title></head><body>` +
-          `<h1>${OnlineBookExporter.xml(chapter.title)}</h1>${paragraphs}</body></html>`);
+          `<h1>${OnlineBookExporter.xml(chapter.title)}</h1>${paragraphs}${pictures}</body></html>`);
         archiveEntries.push(OnlineBookExporter.zipEntry(`${stage}/OEBPS/${href}`, `OEBPS/${href}`));
       });
       OnlineBookExporter.writeText(`${stage}/OEBPS/nav.xhtml`,
@@ -83,6 +102,7 @@ export class OnlineBookExporter {
         `<dc:creator>${OnlineBookExporter.xml(author)}</dc:creator>` +
         `<dc:description>${OnlineBookExporter.xml(description)}</dc:description>` +
         `<dc:language>zh-CN</dc:language><meta property="dcterms:modified">${OnlineBookExporter.epubDate()}</meta>` +
+        (hasCover ? '<meta name="cover" content="cover"/>' : '') +
         `</metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" ` +
         `properties="nav"/>${manifest.join('')}</manifest><spine>${spine.join('')}</spine></package>`);
       archiveEntries.unshift(OnlineBookExporter.zipEntry(`${stage}/META-INF/container.xml`, 'META-INF/container.xml'));
@@ -136,9 +156,9 @@ export class OnlineBookExporter {
         view.setUint32(18, entry.size, true);
         view.setUint32(22, entry.size, true);
         view.setUint16(26, entry.nameBytes.length, true);
-        fs.writeSync(file.fd, header);
-        fs.writeSync(file.fd, entry.nameBytes);
-        fs.writeSync(file.fd, OnlineBookExporter.readBytes(entry.path));
+        OnlineBookExporter.writeBytes(file.fd, header);
+        OnlineBookExporter.writeBytes(file.fd, entry.nameBytes);
+        OnlineBookExporter.writeBytes(file.fd, OnlineBookExporter.readBytes(entry.path));
         offset += header.length + entry.nameBytes.length + entry.size;
       });
       const centralOffset = offset;
@@ -155,8 +175,8 @@ export class OnlineBookExporter {
         view.setUint32(24, entry.size, true);
         view.setUint16(28, entry.nameBytes.length, true);
         view.setUint32(42, entry.offset, true);
-        fs.writeSync(file.fd, header);
-        fs.writeSync(file.fd, entry.nameBytes);
+        OnlineBookExporter.writeBytes(file.fd, header);
+        OnlineBookExporter.writeBytes(file.fd, entry.nameBytes);
         offset += header.length + entry.nameBytes.length;
       });
       const end = new Uint8Array(22);
@@ -166,10 +186,16 @@ export class OnlineBookExporter {
       endView.setUint16(10, entries.length, true);
       endView.setUint32(12, offset - centralOffset, true);
       endView.setUint32(16, centralOffset, true);
-      fs.writeSync(file.fd, end);
+      OnlineBookExporter.writeBytes(file.fd, end);
     } finally {
       fs.closeSync(file);
     }
+  }
+
+  private static writeBytes(fd: number, bytes: Uint8Array): void {
+    if (bytes.byteLength === 0) return;
+    const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    if (fs.writeSync(fd, buf) !== bytes.byteLength) throw new Error('写入 EPUB 不完整');
   }
 
   private static readBytes(path: string): Uint8Array {
@@ -182,6 +208,7 @@ export class OnlineBookExporter {
     } finally {
       fs.closeSync(file);
     }
+    if (length !== size) throw new Error('文件读取不完整');
     return new Uint8Array(buffer, 0, length);
   }
 

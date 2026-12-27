@@ -10,8 +10,13 @@ import { image } from '@kit.ImageKit';
 import { BookRecord, BookmarkRecord, NoteRecord, ChapterRecord, LibrarySnapshot, SyncTombstoneRecord } from '../model/Models';
 import { LibraryStore } from '../data/LibraryStore';
 
+import { OnlineBookExporter } from '../data/OnlineBookExporter';
+import { EpubParser } from '../parser/EpubParser';
+
 export class Regression {
+  private static results: string[] = [];
   static report(name: string, detail: string): void {
+    Regression.results.push(name + ' ' + detail);
     hilog.info(0x0000, 'ZParity', '%{public}s', name + ' ' + detail);
   }
 
@@ -20,9 +25,43 @@ export class Regression {
       if (!fs.accessSync(d)) fs.mkdirSync(d, true);
     }
     if (!LibraryStore.bookDirectory(ctx,'qa-1').startsWith(ctx.filesDir + '/qa_parity/')) throw new Error('Isolation');
+    if (want.parameters?.parity === 'results') hilog.info(0x0000,'ZParity','%{public}s',Regression.results.slice(-24).join(' | '));
+    if (want.parameters?.parity === 'files') Regression.files(ctx);
     if (want.parameters?.parity === 'seed') Regression.seed(ctx);
     if (want.parameters?.parity === 'probe') Regression.probe();
     if (want.parameters?.parity === 'check') Regression.check(ctx);
+  }
+
+  static async files(ctx: common.UIAbilityContext): Promise<void> {
+    let phase = 'seed';
+    try {
+      const s = LibraryStore.load(ctx);
+      const comic = s.books.find((b: BookRecord): boolean => b.id === 'qa-4');
+      const book = s.books.find((b: BookRecord): boolean => b.id === 'qa-1');
+      if (!book || !comic) throw new Error('Missing QA records');
+      const root = LibraryStore.generation(ctx, comic.id);
+      const data = ctx.resourceManager.getMediaContentSync($r('app.media.river').id);
+      const cover = root + '/page.png';
+      const file = fs.openSync(cover, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try { fs.writeSync(file.fd,data.buffer.slice(data.byteOffset,data.byteOffset+data.length)); }
+      finally { fs.closeSync(file); }
+      const pages = [new ChapterRecord('上','image:' + cover),new ChapterRecord('下','image:' + cover)];
+      comic.fileType = 'epub-comic';
+      comic.coverPath = cover;
+      comic.chapterFilePath = root + '/images.json';
+      LibraryStore.saveChapters(comic.chapterFilePath,pages);
+      comic.currentChapterIndex = 0;
+      comic.currentPageIndex = 0;
+      LibraryStore.save(ctx,s);
+      const original = LibraryStore.loadChapters(book);
+      phase = 'write';
+      const epub = await OnlineBookExporter.write(root,'示例','回归','',original,'epub',cover,root);
+      phase = 'read';
+      const parsed = await EpubParser.parse(epub,root+'/extract','示例',root+'/stored');
+      const txt = await OnlineBookExporter.write(root,'示例','回归','',original,'txt');
+      Regression.report('files','epub=' + parsed.chapters.length + ' cover=' + !!parsed.coverPath +
+        ' txt=' + fs.readTextSync(txt).includes('再读这一段') + ' note=' + s.notes.length);
+    } catch (e) { Regression.report('files',phase + ' failed ' + String(e.message).slice(0,110)); }
   }
 
   static async check(ctx: common.UIAbilityContext): Promise<void> {

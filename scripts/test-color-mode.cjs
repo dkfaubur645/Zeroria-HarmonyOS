@@ -50,7 +50,7 @@ test('system dark mode uses black backgrounds and no light shelf wallpaper', () 
   }
 });
 
-test('all 13 input fields explicitly theme text, placeholder, caret and background', () => {
+test('all input fields explicitly theme text, placeholder, caret and background', () => {
   let inputs = 0;
   for (const { name, source } of pages) {
     for (const match of source.matchAll(/\bText(?:Input|Area)\([\s\S]*?\.backgroundColor\([^\r\n]+\)/g)) {
@@ -60,7 +60,8 @@ test('all 13 input fields explicitly theme text, placeholder, caret and backgrou
       assert.match(match[0], /\.caretColor\((?:\$r\('app\.color\.ui_text_accent'\)|this\.accent\(\))\)/, name);
     }
   }
-  assert.equal(inputs, 13);
+  assert.equal(inputs, pages.reduce((n,p) => n+(p.source.match(/\bText(?:Input|Area)\(/g)||[]).length,0));
+  assert.ok(inputs >= 15);
 });
 
 test('dark input text and placeholders have at least 4.5:1 contrast', () => {

@@ -2,6 +2,11 @@
 // Source attribution and brand notices under section 7(c), (e) are in NOTICE.
 import { FanqieSettings } from '../components/FanqieSettings';
 import { PlatformAccountsSheet } from '../components/PlatformAccounts';
+import { LocalFiles } from '../data/LocalFiles';
+import { ChapterSplitMode, TxtParser } from '../parser/TxtParser';
+import { TextAnchors } from '../data/TextAnchors';
+import { ShelfSwitch } from '../components/ShelfSwitch';
+import { ShelfService } from '../data/ShelfService';
 import { ComicReader } from '../components/ComicReader';
 import { OnboardingOverlay } from '../components/OnboardingOverlay';
 import { OpenSourcePanel } from '../components/OpenSourcePanel';
@@ -28,6 +33,8 @@ import {
   DailyReadingRecord,
   ImportResult,
   LibrarySnapshot,
+  ShelfGroup,
+  ShelfSection,
   NoteRecord,
   OnlineBookResult,
   SyncTombstoneRecord,
@@ -91,8 +98,303 @@ struct Index {
   private names: string[] = ['系统','墨灰','海蓝','靛紫','玫瑰','陶土']
   private tabs: string[] = ['shelf','discover','plaza','stats','home']
   private db?: preferences.Preferences
+  @State private comics: boolean = false;
+  @State private selecting: boolean = false;
+  @State private selectedIds: string[] = [];
+  @State private groupDraft: string = '';
+  @State private editingGroup: string = '';
+  @State private movingGroup: boolean = false;
+  @State private readingPeriod: string = '本周';
+
+  private section(): ShelfSection {
+    return ShelfService.section(this.snapshot, this.comics);
+  }
+
+  private groupLabel(): string {
+    const prefs = this.section();
+    if (prefs.group === 'none') return '未分组';
+    return prefs.groups.find((g: ShelfGroup): boolean => g.id === prefs.group)?.name ?? '分组';
+  }
+
+  private applySection(): void {
+    const prefs = this.section();
+    this.gridMode = prefs.grid;
+    this.sortMode = prefs.sort;
+    this.categoryFilter = prefs.category;
+    this.books = this.sortedBooks(ShelfService.items(this.snapshot, this.comics));
+  }
+
+  private setShelf(comic: boolean): void {
+    this.comics = comic;
+    this.searchQuery = '';
+    this.searchVisible = false;
+    this.selectedIds = [];
+    this.selecting = false;
+    this.snapshot.activeShelf = comic ? 'comic' : 'novel';
+    this.applySection();
+    LibraryStore.save(this.context(), this.snapshot);
+  }
+
+  private filterCategory(name: string): void {
+    this.categoryFilter = name;
+    this.section().category = name;
+    LibraryStore.save(this.context(), this.snapshot);
+  }
+
+  private selectBook(book: BookRecord): void {
+    if (!this.selecting) {
+      this.openBook(book);
+      return;
+    }
+    this.selectedIds = this.selectedIds.includes(book.id) ?
+      this.selectedIds.filter((id: string): boolean => id !== book.id) : this.selectedIds.concat([book.id]);
+  }
+
+  private shelfAction(action: string): void {
+    if (action === 'select' || action === 'end') {
+      this.selecting = action === 'select';
+      this.selectedIds = [];
+    } else if (action === 'all') {
+      const all = this.visibleBooks().map((b: BookRecord): string => b.id);
+      this.selectedIds = all.every((id: string): boolean => this.selectedIds.includes(id)) ? [] : all;
+    } else if (action === 'groups' || action === 'move') {
+      if (action === 'move' && !this.selectedIds.length) {
+        promptAction.showToast({ message: '请先选择书籍' });
+        return;
+      }
+      this.movingGroup = action === 'move';
+      this.groupDraft = '';
+      this.editingGroup = '';
+      this.openUtility('groups');
+    } else if (action === 'batch' && this.selectedIds.length) {
+      AlertDialog.show({
+        title: '管理所选的 ' + this.selectedIds.length + ' 本书',
+        message: '移入恢复区仅影响本机书架，文件仍可找回。',
+        buttons: [{ value: '批量置顶', action: (): void => this.batchChange('pin') },
+          { value: '取消置顶', action: (): void => this.batchChange('unpin') },
+          { value: '移入恢复区', action: (): void => this.batchChange('remove') }]
+      });
+    }
+  }
+
+  private batchChange(action: string): void {
+    const now = Date.now();
+    const ids = new Set<string>(this.selectedIds);
+    try {
+      const books = ShelfService.items(this.snapshot, this.comics).filter((b: BookRecord): boolean => ids.has(b.id));
+      if (action === 'remove') {
+        if (OnlineDownloadManager.shared().isRunning()) throw new Error('请先暂停下载');
+        books.forEach((b: BookRecord): void => this.recordSyncDeletion('book', b.syncId));
+        this.snapshot.books = this.snapshot.books.filter((b: BookRecord): boolean => !ids.has(b.id));
+        this.snapshot.notes = this.snapshot.notes.filter((n: NoteRecord): boolean => !ids.has(n.bookId));
+        this.snapshot.bookmarks = this.snapshot.bookmarks.filter((n: BookmarkRecord): boolean => !ids.has(n.bookId));
+        LibraryStore.commit(this.context(), this.snapshot, 'remove');
+      } else {
+        books.forEach((b: BookRecord): void => {
+          b.pinnedAt = action === 'pin' ? now : 0;
+          b.syncUpdatedAt = now;
+        });
+        LibraryStore.save(this.context(), this.snapshot);
+      }
+    } catch (e) { promptAction.showToast({ message: ErrorText.from(e as BusinessError) }); }
+    this.shelfAction('end');
+    this.reloadLibrary();
+  }
+
+  private saveGroup(): void {
+    try {
+      const id = ShelfService.group(this.snapshot, this.comics, this.groupDraft, this.editingGroup);
+      if (!this.editingGroup && this.movingGroup) {
+        this.chooseGroup(id);
+        return;
+      }
+      this.groupDraft = '';
+      this.editingGroup = '';
+      LibraryStore.save(this.context(), this.snapshot);
+      this.reloadLibrary();
+    } catch (e) { promptAction.showToast({ message: ErrorText.from(e as BusinessError) }); }
+  }
+
+  private chooseGroup(id: string): void {
+    if (this.movingGroup) {
+      ShelfService.move(this.snapshot, this.comics, this.selectedIds, id === 'none' ? '' : id);
+      this.shelfAction('end');
+    } else this.section().group = id;
+    LibraryStore.save(this.context(), this.snapshot);
+    this.reloadLibrary();
+    this.closeUtility();
+  }
+
+  private editGroup(group: ShelfGroup): void {
+    AlertDialog.show({ title: group.name, message: '解散分组会保留全部书籍及原有分类。', buttons: [
+      { value: '重命名', action: (): void => { this.groupDraft = group.name; this.editingGroup = group.id; } },
+      { value: group.pinnedAt ? '取消置顶' : '置顶', action: (): void => {
+        group.pinnedAt = group.pinnedAt ? 0 : Date.now();
+        LibraryStore.save(this.context(), this.snapshot);
+        this.reloadLibrary();
+      } },
+      { value: '解散分组', action: (): void => {
+        ShelfService.dissolve(this.snapshot, this.comics, group.id);
+        LibraryStore.save(this.context(), this.snapshot);
+        this.reloadLibrary();
+      } }
+    ] });
+  }
+
+  @Builder
+  private GroupManager() {
+    Row({ space: 8 }) {
+      TextInput({ placeholder: this.editingGroup ? '新组名' : '新建分组', text: this.groupDraft })
+        .layoutWeight(1).maxLength(24).fontColor($r('app.color.ui_text_primary')).placeholderColor($r('app.color.ui_text_muted'))
+        .caretColor(this.accent()).backgroundColor($r('app.color.ui_surface_subtle')).onChange((s: string) => this.groupDraft = s)
+      Button(this.editingGroup ? '保存' : this.movingGroup ? '新建并移动' : '新建').backgroundColor(this.accent())
+        .onClick(() => this.saveGroup())
+    }.width('100%').margin({ bottom: 14 })
+    if (!this.movingGroup) {
+      Text('全部分组').height(50).fontSize(16).width('100%').fontColor($r('app.color.ui_text_primary'))
+        .onClick(() => this.chooseGroup(''))
+    }
+    Text(this.movingGroup ? '移出分组' : '未分组').height(50).width('100%').fontSize(16)
+      .fontColor($r('app.color.ui_text_primary')).onClick(() => this.chooseGroup('none'))
+    ForEach(this.section().groups.slice().sort((l: ShelfGroup,r: ShelfGroup) => r.pinnedAt-l.pinnedAt), (g: ShelfGroup) => {
+      Row() {
+        Text((g.pinnedAt ? '↑  ' : '') + g.name).layoutWeight(1).fontColor($r('app.color.ui_text_primary'))
+          .height(52).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).onClick(() => this.chooseGroup(g.id))
+        Text('管理').fontSize(14).fontColor(this.accent()).height(48).onClick(() => this.editGroup(g))
+      }.width('100%')
+    }, (g: ShelfGroup) => g.id + g.name + g.pinnedAt)
+  }
+
+
+  @State private splitKeyword: string = '';
+  @State private splitMode: number = 0;
+  @State private readerGap: number = 15;
+  @State private readerFont: number = 0;
+
+  private async exportFile(type: string): Promise<void> {
+    const book = this.selectedBook();
+    if (!book) return;
+    try {
+      const result = await LocalFiles.exportBook(this.context(), book, type);
+      if (result) promptAction.showToast({ message: result });
+    } catch (err) { promptAction.showToast({ message: ErrorText.from(err as BusinessError) }); }
+  }
+
+  private async relinkFile(): Promise<void> {
+    try {
+      await LocalFiles.relink(this.context(), this.selectedBookId);
+      this.reloadLibrary();
+      promptAction.showToast({ message: '正文一致，已重新关联原文件' });
+    } catch (err) { promptAction.showToast({ message: ErrorText.from(err as BusinessError) }); }
+  }
+
+  private fileActions(): void {
+    const book = this.selectedBook();
+    if (!book) return;
+    const comic = ShelfService.comic(book);
+    const actions = [ '导出原文件' ];
+    if (!comic) actions.push('导出 TXT','导出 EPUB','导出 Markdown 笔记');
+    if (['epub','epub-comic','txt'].includes(book.fileType.toLowerCase())) actions.push('重新关联原文件');
+    if (book.fileType.toLowerCase() === 'txt' && !book.downloadKey) actions.push('重新分章');
+    TextPickerDialog.show({
+      range: actions, selected: 0,
+      onAccept: (value: TextPickerResult): void => {
+        const item = actions[value.index as number];
+        if (item === '重新关联原文件') { this.relinkFile(); return; }
+        if (item === '重新分章') {
+          this.splitKeyword = book.splitKeyword ?? '';
+          this.splitMode = book.splitMode ?? 0;
+          this.openUtility('split');
+          return;
+        }
+        this.exportFile(item === '导出 TXT' ? 'txt' : item === '导出 EPUB' ? 'epub' :
+          item === '导出 Markdown 笔记' ? 'md' : 'original');
+      }
+    });
+  }
+
+  private splitBook(): void {
+    try {
+      const preview = LocalFiles.preview(this.context(), this.selectedBookId, this.splitMode, this.splitKeyword);
+      const summary = '共 ' + preview.chapters.length + ' 章\n' +
+        preview.chapters.slice(0, 4).map((c: ChapterRecord): string => c.title.slice(0, 32)).join('\n');
+      AlertDialog.show({
+        title: '预览新目录',
+        message: summary + (preview.uncertain ? '\n有 ' + preview.uncertain +
+          ' 处位置无法唯一匹配。继续会保留原章节序号并创建恢复点。' : '\n将迁移阅读进度和批注，并保留原文件。'),
+        primaryButton: { value: '取消', action: (): void => {} },
+        secondaryButton: { value: preview.uncertain ? '保留序号并继续' : '应用新目录', action: (): void => {
+          try {
+            LocalFiles.split(this.context(), preview);
+            this.reloadLibrary();
+            this.closeUtility();
+          } catch (e) { promptAction.showToast({ message: ErrorText.from(e as BusinessError) }); }
+        } }
+      });
+    } catch (e) { promptAction.showToast({ message: ErrorText.from(e as BusinessError) }); }
+  }
+
+  @Builder
+  private SplitPanel() {
+    Text('选择分章方式，或输入一行开头的固定文字。关键词优先。')
+      .fontSize(14).fontColor($r('app.color.ui_text_secondary')).margin({ top: 14, bottom: 12 })
+    TextPicker({ range: [0,1,2,3,4,5,6,7].map((n: number): string => TxtParser.labelForMode(n as ChapterSplitMode)),
+      selected: this.splitMode })
+      .height(172).onChange((value: string | string[], index: number | number[]) => this.splitMode = index as number)
+    TextInput({ text: this.splitKeyword, placeholder: '例如  幕间' }).maxLength(32).fontColor($r('app.color.ui_text_primary')).placeholderColor($r('app.color.ui_text_muted'))
+        .caretColor(this.accent()).backgroundColor($r('app.color.ui_surface_subtle'))
+      .onChange((s: string) => this.splitKeyword = s).margin({ top: 12, bottom: 16 })
+    Button('预览目录').backgroundColor(this.accent()).width('100%').onClick(() => this.splitBook())
+  }
+
+
+  private visibleParagraphs: Set<number> = new Set<number>();
+
+  private fontName(): string {
+    return this.readerFont === 1 ? 'serif' : this.readerFont === 2 ? 'monospace' : 'HarmonyOS Sans';
+  }
+
+  // Display text has indentation and extra line breaks. The sync protocol counts
+  // the original body in UTF-16, so map each paragraph independently.
+  private capturePosition(book: BookRecord): void {
+    if (this.isComicBook() || !this.chapters[this.chapterIndex]) return;
+    const c = this.currentChapter();
+    const body = TextAnchors.body(c);
+    const pageOffset = this.currentPageAbsoluteStart();
+    const visible = Array.from(this.visibleParagraphs.values()).sort((a: number,b: number): number => a-b);
+    const n = this.readerReadMode === 0 ? this.paragraphForAbsoluteOffset(pageOffset) : (visible[0] ?? 0);
+    const values = this.paragraphs();
+    let at = 0;
+    for (let i = 0; i <= Math.min(n,values.length - 1); i++) {
+      const start = body.indexOf(values[i], at);
+      if (start < 0) continue;
+      if (i === n) {
+        at = start + (this.readerReadMode === 0 ? Math.max(0,pageOffset - this.paragraphAbsoluteStart(n) - 2) : 0);
+      } else at = start + values[i].length;
+    }
+    book.position = TextAnchors.capture(c, at);
+  }
+
+  private readPosition(book: BookRecord): number {
+    if (!book.position || this.isComicBook()) return -1;
+    const c = this.currentChapter();
+    const pos = TextAnchors.locate(c, book.position);
+    if (pos < 0) return -1;
+    const body = TextAnchors.body(c);
+    const values = this.paragraphs();
+    let cursor = 0;
+    for (let i = 0; i < values.length; i++) {
+      const start = body.indexOf(values[i],cursor);
+      if (start < 0) continue;
+      cursor = start + values[i].length;
+      if (cursor >= pos) return this.paragraphAbsoluteStart(i) + 2 + Math.max(0,pos-start);
+    }
+    return -1;
+  }
+
+
   private latest(): BookRecord {
-    return this.books.slice().sort((a:BookRecord,b:BookRecord)=>b.updatedAt-a.updatedAt)[0] ?? new BookRecord()
+    return this.books.slice().sort((a:BookRecord,b:BookRecord)=>(b.lastReadAt ?? b.updatedAt)-(a.lastReadAt ?? a.updatedAt))[0] ?? new BookRecord()
   }
   private cover(book:BookRecord):string {
     if(book.coverPath && book.coverPath.startsWith(this.context().filesDir+'/')) return 'file://'+book.coverPath
@@ -354,6 +656,10 @@ struct Index {
       this.closeReaderSelection();
       return true;
     }
+    if (this.selecting && !this.utilityPage) {
+      this.shelfAction('end');
+      return true;
+    }
     if (this.noteEditorVisible) {
       this.closeNoteEditor();
       return true;
@@ -401,15 +707,17 @@ struct Index {
 
   private reloadLibrary(): void {
     this.snapshot = LibraryStore.load(this.context());
-    this.books = this.sortedBooks(this.snapshot.books);
+    this.comics = this.snapshot.activeShelf === 'comic';
+    this.applySection();
     this.syncReaderSettingsState();
     this.backgroundOpacity = this.snapshot.bookshelfBackgroundOpacity;
-    this.gridMode = this.snapshot.bookshelfGridMode;
-    this.sortMode = this.snapshot.bookshelfSortMode;
+
     this.profileNameDraft = this.snapshot.userName;
   }
 
   private syncReaderSettingsState(): void {
+    this.readerFont = this.snapshot.settings.fontMode ?? 0;
+    this.readerGap = this.snapshot.settings.paragraphGap ?? 15;
     this.readerTextSize = this.snapshot.settings.textSize;
     this.readerLineHeight = this.snapshot.settings.lineHeight;
     this.readerThemeMode = this.snapshot.settings.themeMode;
@@ -435,12 +743,13 @@ struct Index {
   }
 
   private bookRenderKey(book: BookRecord): string {
-    return `${book.id}:${book.updatedAt}:${this.coverRevision}`;
+    return book.id + ':' + book.updatedAt + ':' + this.coverRevision + ':' + this.selecting + ':' + this.selectedIds.includes(book.id);
   }
 
   private visibleBooks(): Array<BookRecord> {
     const keyword = this.searchQuery.trim().toLowerCase();
-    let filtered = keyword.length === 0 ? this.snapshot.books : this.snapshot.books.filter((book: BookRecord) =>
+    const items = ShelfService.filter(this.snapshot, this.comics);
+    let filtered = keyword.length === 0 ? items : items.filter((book: BookRecord) =>
       book.title.toLowerCase().indexOf(keyword) >= 0 || book.author.toLowerCase().indexOf(keyword) >= 0 ||
         book.category.toLowerCase().indexOf(keyword) >= 0 || book.description.toLowerCase().indexOf(keyword) >= 0);
     if (this.categoryFilter === '正在阅读') {
@@ -476,6 +785,7 @@ struct Index {
   }
 
   private openBookActions(book: BookRecord): void {
+    if (this.selecting) { this.selectBook(book); return; }
     this.selectedBookId = book.id;
     this.bookTitleDraft = book.title;
     this.bookCategoryDraft = book.category;
@@ -758,9 +1068,10 @@ struct Index {
 
   private cycleSortMode(): void {
     this.sortMode = (this.sortMode + 1) % 3;
-    this.snapshot.bookshelfSortMode = this.sortMode;
+    this.section().sort = this.sortMode;
+    if (!this.comics) this.snapshot.bookshelfSortMode = this.sortMode;
     LibraryStore.save(this.context(), this.snapshot);
-    this.books = this.visibleBooks();
+    this.applySection();
     promptAction.showToast({ message: this.sortMode === 0 ? '按最近阅读排序' :
       (this.sortMode === 1 ? '按书名排序' : '按阅读进度排序') });
     this.toggleMoreMenu();
@@ -1026,7 +1337,8 @@ struct Index {
 
   private toggleGridMode(): void {
     this.gridMode = !this.gridMode;
-    this.snapshot.bookshelfGridMode = this.gridMode;
+    this.section().grid = this.gridMode;
+    if (!this.comics) this.snapshot.bookshelfGridMode = this.gridMode;
     LibraryStore.save(this.context(), this.snapshot);
     this.toggleMoreMenu();
   }
@@ -1131,14 +1443,18 @@ struct Index {
     }
     this.closeReaderSelection();
     this.resetPageDrag();
-    this.readerReadMode = normalizedMode;
     const book = this.currentBook();
+    if (book) this.capturePosition(book);
+    const saved = book ? this.readPosition(book) : -1;
+    this.readerReadMode = normalizedMode;
     if (normalizedMode === 0) {
       const targetPage = book === undefined ? 0 : book.currentPageIndex;
       this.rebuildReaderPages(targetPage);
+      if (saved >= 0) this.rebuildReaderPages(this.pageIndexForAbsoluteOffset(saved));
       return;
     }
-    const targetOffset = book === undefined ? 0 : book.scrollOffset;
+    const targetOffset = saved >= 0 ? this.estimatedParagraphScrollOffset(this.paragraphForAbsoluteOffset(saved)) :
+      book === undefined ? 0 : book.scrollOffset;
     setTimeout((): void => {
       if (this.readerReadMode === 1) {
         this.readerScroller.scrollTo({ xOffset: 0, yOffset: targetOffset });
@@ -1214,10 +1530,13 @@ struct Index {
     this.paragraphTextControllers.clear();
     this.nextBoundary = 0
     this.currentBookId = book.id;
+    this.visibleParagraphs.clear();
     this.chapters = loaded;
     this.chapterIndex = Math.max(0, Math.min(book.currentChapterIndex, loaded.length - 1));
     this.readerPageIndex = book.currentPageIndex === undefined ? 0 : book.currentPageIndex;
     this.rebuildReaderPages(this.readerPageIndex);
+    const position = this.readPosition(book);
+    if (position >= 0 && this.readerReadMode === 0) this.rebuildReaderPages(this.pageIndexForAbsoluteOffset(position));
     this.page = 'reader';
     this.readerProgress = 0;
     this.showCatalog = false;
@@ -1229,7 +1548,8 @@ struct Index {
     setTimeout(() => {
       animateTo({ duration: 320, curve: Curve.EaseOut }, () => this.readerProgress = 1);
     }, 20);
-    const offset = book.scrollOffset;
+    const offset = position >= 0 && !book.scrollOffset ?
+      this.estimatedParagraphScrollOffset(this.paragraphForAbsoluteOffset(position)) : book.scrollOffset;
     setTimeout(() => {
       this.readerScroller.scrollTo({ xOffset: 0, yOffset: offset });
     }, 80);
@@ -1273,7 +1593,7 @@ struct Index {
     if (index < 0 || index >= this.chapters.length) {
       return ['本章暂无正文'];
     }
-    const content = this.chapters[index].content.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const content = TextAnchors.body(this.chapters[index]).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
     const raw = content.split(/\n+/g);
     const result = new Array<string>();
     raw.forEach((paragraph: string) => {
@@ -1364,7 +1684,7 @@ struct Index {
     const measure=(value:string,heading:boolean):number=>{
       try{
         const size=ui.getMeasureUtils().measureTextSize({
-          textContent:value,constraintWidth:width+'vp',fontSize:(this.readerTextSize+(heading?5:0))+'fp',
+          textContent:value,fontFamily:this.fontName(),constraintWidth:width+'vp',fontSize:(this.readerTextSize+(heading?5:0))+'fp',
           fontWeight:heading?FontWeight.Bold:FontWeight.Normal,
           lineHeight:(heading?(this.readerTextSize+5)*1.5:this.readerTextSize*this.readerLineHeight)+'vp'
         })
@@ -1405,9 +1725,11 @@ struct Index {
   }
 
   private rebuildReaderPages(targetIndex: number = -1): void {
+    const anchor = targetIndex < 0 && this.readerReadMode === 0 ? this.currentPageAbsoluteStart() : -1;
     const pages = this.createPages(this.chapterIndex, true);
     this.readerPages = pages;
-    const requested = targetIndex >= 0 ? targetIndex : this.readerPageIndex;
+    const requested = anchor >= 0 ? this.pageIndexForAbsoluteOffset(anchor) :
+      targetIndex >= 0 ? targetIndex : this.readerPageIndex;
     this.readerPageIndex = Math.max(0, Math.min(requested, pages.length - 1));
     this.readerCurrentPageText = pages[this.readerPageIndex];
     const book = this.currentBook();
@@ -1512,7 +1834,7 @@ struct Index {
     const lineHeight = this.readerTextSize * this.readerLineHeight;
     let offset = this.readerSafeTop() + (this.readerTextSize + 5) * this.readerLineHeight + 32;
     for (let index = 0; index < safeIndex; index++) {
-      offset += Math.max(1, Math.ceil((paragraphs[index].length + 2) / charactersPerLine)) * lineHeight + 15;
+      offset += Math.max(1, Math.ceil((paragraphs[index].length + 2) / charactersPerLine)) * lineHeight + this.readerGap;
     }
     return Math.max(0, offset);
   }
@@ -1978,6 +2300,8 @@ struct Index {
     }
     book.currentChapterIndex = this.chapterIndex;
     book.currentPageIndex = this.readerPageIndex;
+    this.capturePosition(book);
+    book.lastReadAt = Date.now();
     book.updatedAt = Date.now();
     book.syncUpdatedAt = book.updatedAt;
     this.recordReadingElapsed();
@@ -1989,18 +2313,8 @@ struct Index {
       return;
     }
     const now = Date.now();
-    const elapsed = now - this.readerSessionStartedAt;
+    ShelfService.elapsed(this.snapshot, this.readerSessionStartedAt, now);
     this.readerSessionStartedAt = now;
-    if (elapsed < 1000 || elapsed > 6 * 60 * 60 * 1000) {
-      return;
-    }
-    const key = this.localDateKey(now);
-    const record = this.snapshot.dailyReading.find((item: DailyReadingRecord) => item.date === key);
-    if (record === undefined) {
-      this.snapshot.dailyReading.push(new DailyReadingRecord(key, elapsed));
-    } else {
-      record.readingMillis += elapsed;
-    }
   }
 
   private localDateKey(time: number): string {
@@ -2067,7 +2381,7 @@ struct Index {
 
   private customCategories(): Array<string> {
     const categories = new Array<string>();
-    this.snapshot.books.forEach((book: BookRecord) => {
+    ShelfService.items(this.snapshot, this.comics).forEach((book: BookRecord) => {
       const category = book.category.trim().length === 0 ? '未分类' : book.category.trim();
       if (categories.indexOf(category) < 0) {
         categories.push(category);
@@ -2195,7 +2509,9 @@ struct Index {
   }
 
   private closeReader(): void {
+    if (this.readerReadMode === 1 && !this.isComicBook()) this.updateScrollOffset();
     this.persistProgress();
+    this.readerSessionStartedAt = 0;
     animateTo({ duration: 180, curve: Curve.EaseIn }, () => this.readerProgress = 0);
     setTimeout(() => {
       this.page = 'shelf';
@@ -2342,7 +2658,7 @@ struct Index {
           this.snapshot.bookmarks = this.snapshot.bookmarks.filter((item: BookmarkRecord) => item.bookId !== book.id);
           this.snapshot.notes = this.snapshot.notes.filter((item: NoteRecord) => item.bookId !== book.id);
           LibraryStore.commit(this.context(), this.snapshot, 'remove');
-          this.books = this.sortedBooks(this.snapshot.books);
+          this.applySection();
           } catch (error) {
             this.reloadLibrary();
             promptAction.showToast({ message: ErrorText.from(error as BusinessError) });
@@ -2357,7 +2673,7 @@ struct Index {
     book.updatedAt = Date.now();
     book.syncUpdatedAt = book.updatedAt;
     LibraryStore.save(this.context(), this.snapshot);
-    this.books = this.sortedBooks(this.snapshot.books);
+    this.applySection();
   }
 
   private chapterProgress(book: BookRecord): number {
@@ -2480,6 +2796,8 @@ struct Index {
 
   private saveSettings(): void {
     this.snapshot.settings.textSize = this.readerTextSize;
+    this.snapshot.settings.fontMode = this.readerFont;
+    this.snapshot.settings.paragraphGap = this.readerGap;
     this.snapshot.settings.lineHeight = this.readerLineHeight;
     this.snapshot.settings.themeMode = this.readerThemeMode;
     this.snapshot.settings.pageMargin = this.readerPageMargin;
@@ -2560,7 +2878,30 @@ struct Index {
           .onChange((value: string) => this.searchQuery = value)
       }
 
-      if (!this.searchVisible && this.books.length > 0) {
+      ShelfSwitch({
+        comic: this.comics, novels: ShelfService.items(this.snapshot, false).length,
+        comics: ShelfService.items(this.snapshot, true).length, accent: this.accent(), group: this.groupLabel(),
+        selected: this.selectedIds.length, selecting: this.selecting,
+        switchTo: (comic: boolean): void => this.setShelf(comic),
+        action: (action: string): void => this.shelfAction(action)
+      })
+      if (this.comics && !this.selecting) {
+        Scroll() {
+          Row({ space: 14 }) {
+            ForEach(['全部类型','漫画','插画','收藏','浏览历史'], (label: string) => {
+              Text(label).height(40).fontSize(14)
+                .fontColor(label === this.section().filter ? this.accent() : $r('app.color.ui_text_muted'))
+                .fontWeight(label === this.section().filter ? FontWeight.Bold : FontWeight.Regular)
+                .onClick(() => {
+                  this.section().filter = label;
+                  LibraryStore.save(this.context(), this.snapshot);
+                  this.reloadLibrary();
+                })
+            })
+          }
+        }.width('100%').scrollBar(BarState.Off).scrollable(ScrollDirection.Horizontal).align(Alignment.Start)
+      }
+      if (!this.searchVisible && this.books.length > 0 && !this.selecting) {
         Stack({alignContent:Alignment.Start}){
           Image($r('app.media.river')).width('100%').height(148).objectFit(ImageFit.Cover)
           Column({space:7}){
@@ -2578,7 +2919,7 @@ struct Index {
               Text(n==='正在阅读'?'在读':n).fontSize(16).fontWeight(this.categoryFilter===n?FontWeight.Bold:FontWeight.Regular)
                 .fontColor(this.categoryFilter===n?$r('app.color.ui_text_primary'):$r('app.color.ui_text_muted'))
               Row().width(19).height(3).borderRadius(2).backgroundColor(this.categoryFilter===n?this.accent():Color.Transparent)
-            }.onClick(()=>this.categoryFilter=n)
+            }.onClick(()=>this.filterCategory(n))
           })
         }
       }.width('100%').height(60).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
@@ -2598,7 +2939,7 @@ struct Index {
               if (this.searchQuery.length > 0) {
                 this.searchQuery = '';
               } else if (this.categoryFilter !== '全部') {
-                this.categoryFilter = '全部';
+                this.filterCategory('全部');
               } else {
                 this.importBooks();
               }
@@ -2641,7 +2982,7 @@ struct Index {
                       .margin({ top: 4, right: 6 })
                   }
                 }
-                Text(book.title)
+                Text((this.selecting ? (this.selectedIds.includes(book.id) ? '☑  ' : '☐  ') : '') + book.title)
                   .fontSize(16)
                   .fontWeight(FontWeight.Bold)
                   .fontColor($r('app.color.ui_text_primary'))
@@ -2656,7 +2997,7 @@ struct Index {
                   .margin({ top: 4 })
               }
               .width('100%')
-              .onClick(() => this.openBook(book))
+              .onClick(() => this.selectBook(book))
               .gesture(LongPressGesture().onAction(() => {
                 this.openBookActions(book);
               }))
@@ -2683,7 +3024,7 @@ struct Index {
                   if(this.cover(book)){
                     Column(){Jacket({bid:this.cover(book),title:book.title})}.width(36).height(51).margin({right:12})
                   }
-                  Text(book.title)
+                  Text((this.selecting ? (this.selectedIds.includes(book.id) ? '☑  ' : '☐  ') : '') + book.title)
                     .fontSize(17)
                     .fontWeight(FontWeight.Bold)
                     .fontColor($r('app.color.ui_text_primary'))
@@ -2708,7 +3049,7 @@ struct Index {
               .backgroundColor($r('app.color.ui_shelf_card'))
               .borderRadius(8)
               .border({ width: 1, color: $r('app.color.ui_border') })
-              .onClick(() => this.openBook(book))
+              .onClick(() => this.selectBook(book))
               .gesture(LongPressGesture().onAction(() => {
                 this.openBookActions(book);
               }))
@@ -2745,7 +3086,7 @@ struct Index {
         this.HomeAction('阅读统计','近七天的阅读时长',()=>this.openUtility('stats'))
         this.HomeAction('每日目标',this.snapshot.readingGoalMinutes+' 分钟',()=>this.openUtility('goal'))
         Text('最近阅读').fontSize(21).fontWeight(FontWeight.Bold).width('100%').fontColor($r('app.color.ui_text_primary'))
-        ForEach(this.books.slice().sort((a:BookRecord,b:BookRecord)=>b.updatedAt-a.updatedAt).slice(0,12),(b:BookRecord)=>{
+        ForEach(this.books.slice().sort((a:BookRecord,b:BookRecord)=>(b.lastReadAt ?? b.updatedAt)-(a.lastReadAt ?? a.updatedAt)).slice(0,12),(b:BookRecord)=>{
           this.HomeAction(b.title,b.author+' · '+this.chapterProgress(b)+'%',()=>this.openBook(b))
         },(b:BookRecord)=>this.bookRenderKey(b))
       }.width('100%').padding({left:20,right:20,top:22,bottom:115})
@@ -3117,7 +3458,8 @@ struct Index {
 
       Column() {
         Row() {
-          Text(this.utilityPage === 'stats' ? '阅读统计' : this.utilityPage === 'history' ? '最近阅读' :
+          Text(this.utilityPage === 'split' ? '重新分章' : this.utilityPage === 'groups' ? (this.movingGroup ? '移动到分组' : '书架分组') :
+            this.utilityPage === 'stats' ? '阅读统计' : this.utilityPage === 'history' ? '最近阅读' :
             this.utilityPage === 'goal' ? '每日阅读目标' : this.utilityPage === 'category' ? '分类筛选' :
               this.utilityPage === 'imports' ? '导入记录' : this.utilityPage === 'background' ? '书架背景' :
                 this.utilityPage === 'accounts' ? (this.fanqieWebEnabled ? '账号管理' : '登录账号') :
@@ -3138,7 +3480,18 @@ struct Index {
         }
         .width('100%')
 
-        if (this.utilityPage === 'stats') {
+        if (this.utilityPage === 'split') {
+          this.SplitPanel()
+        } else if (this.utilityPage === 'groups') {
+          Scroll() {
+            Column() { this.GroupManager() }.width('100%').padding({ top: 12 })
+          }.width('100%').constraintSize({ maxHeight: '70%' })
+        } else if (this.utilityPage === 'stats') {
+          Row() {
+            ForEach(['今日','本周','本月'], (name: string) => {
+              this.HomeStat(this.formatMinutes(ShelfService.period(this.snapshot, name)), name)
+            })
+          }.width('100%').margin({ top: 18 })
           Row() {
             this.HomeStat(this.formatMinutes(this.todayReadingMillis()), '今日阅读')
             this.HomeStat(this.formatMinutes(this.totalReadingMillis()), '累计阅读')
@@ -3189,7 +3542,7 @@ struct Index {
                 ListItem() {
                   Row() {
                     Column() {
-                      Text(book.title)
+                      Text((this.selecting ? (this.selectedIds.includes(book.id) ? '☑  ' : '☐  ') : '') + book.title)
                         .fontSize(16)
                         .fontWeight(FontWeight.Bold)
                         .fontColor($r('app.color.ui_text_primary'))
@@ -3274,7 +3627,7 @@ struct Index {
                 .width('100%')
                 .padding({ left: 6, right: 6 })
                 .onClick(() => {
-                  this.categoryFilter = category;
+                  this.filterCategory(category);
                   this.closeUtility();
                 })
               }
@@ -3295,7 +3648,7 @@ struct Index {
                 right.createdAt - left.createdAt), (book: BookRecord) => {
                 ListItem() {
                   Column() {
-                    Text(book.title)
+                    Text((this.selecting ? (this.selectedIds.includes(book.id) ? '☑  ' : '☐  ') : '') + book.title)
                       .fontSize(16)
                       .fontWeight(FontWeight.Bold)
                       .fontColor($r('app.color.ui_text_primary'))
@@ -3696,6 +4049,18 @@ struct Index {
             .margin({ top: 10 })
             .onClick(() => this.saveSelectedBookDetails())
           if (this.selectedBook() !== undefined) {
+            Row({ space: 8 }) {
+              Button('多选').layoutWeight(1).height(40).fontColor(this.accent()).backgroundColor($r('app.color.ui_surface_button'))
+                .onClick(() => {
+                  this.shelfAction('select');
+                  this.selectedIds = [this.selectedBookId];
+                  this.closeUtility();
+                })
+              Button('移动').layoutWeight(1).height(40).fontColor(this.accent()).backgroundColor($r('app.color.ui_surface_button'))
+                .onClick(() => { this.selectedIds = [this.selectedBookId]; this.shelfAction('move'); })
+              Button('文件').layoutWeight(1).height(40).fontColor(this.accent()).backgroundColor($r('app.color.ui_surface_button'))
+                .onClick(() => this.fileActions())
+            }.margin({ top: 10 })
             Button(this.selectedBookPinned() ? '取消置顶' : '置顶书籍')
               .width('100%')
               .height(46)
@@ -3837,7 +4202,7 @@ struct Index {
         }, (segment: ReaderTextSegment, index: number): string =>
           `${this.currentSelectablePageAbsoluteStart()}_${index}_${segment.text.length}`)
     }
-    .fontSize(this.readerTextSize)
+    .fontSize(this.readerTextSize).fontFamily(this.fontName())
     .fontColor(this.readerTextColor())
     .lineHeight(this.readerTextSize * this.readerLineHeight)
     .width('100%')
@@ -3869,7 +4234,7 @@ struct Index {
         if (target) {
           Text(this.pageLayerText(true).substring(Math.min(this.pageLayerText(true).length,
             this.chapters[this.pageLayerChapter(true)].title.length)).trim())
-            .fontSize(this.readerTextSize)
+            .fontSize(this.readerTextSize).fontFamily(this.fontName())
             .fontColor(this.readerTextColor())
             .lineHeight(this.readerTextSize * this.readerLineHeight)
             .width('100%')
@@ -3879,7 +4244,7 @@ struct Index {
       } else {
         if (target) {
           Text(this.pageLayerText(true))
-            .fontSize(this.readerTextSize)
+            .fontSize(this.readerTextSize).fontFamily(this.fontName())
             .fontColor(this.readerTextColor())
             .lineHeight(this.readerTextSize * this.readerLineHeight)
             .width('100%')
@@ -4200,11 +4565,15 @@ struct Index {
                     .fontWeight(FontWeight.Bold)
                 }
               }
-              .fontSize(this.readerTextSize)
+              .fontSize(this.readerTextSize).fontFamily(this.fontName())
               .fontColor(this.readerTextColor())
               .lineHeight(this.readerTextSize * this.readerLineHeight)
               .width('100%')
-              .margin({ bottom: 15 })
+              .margin({ bottom: this.readerGap })
+              .onVisibleAreaChange([0,0.5], (visible: boolean, ratio: number): void => {
+                if (visible && ratio > 0) this.visibleParagraphs.add(index);
+                else this.visibleParagraphs.delete(index);
+              })
               .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
               .copyOption(CopyOptions.LocalDevice)
               .bindSelectionMenu(TextSpanType.TEXT, this.ReaderSelectionMenu, TextResponseType.LONG_PRESS, {
@@ -4235,8 +4604,8 @@ struct Index {
                   .fontColor(this.readerTextColor()).textAlign(TextAlign.Center).width('100%')
                   .margin({top:this.readerSafeTop(),bottom:32})
                 ForEach(this.paragraphsForChapter(this.chapterIndex+1).slice(0,25),(p:string)=>{
-                  Text('　　'+p).fontSize(this.readerTextSize).fontColor(this.readerTextColor())
-                    .lineHeight(this.readerTextSize*this.readerLineHeight).width('100%').margin({bottom:15})
+                  Text('　　'+p).fontSize(this.readerTextSize).fontFamily(this.fontName()).fontColor(this.readerTextColor())
+                    .lineHeight(this.readerTextSize*this.readerLineHeight).width('100%').margin({bottom:this.readerGap})
                 },(p:string,i:number)=>String(this.chapterIndex+1)+'-'+i+'-'+p.length)
               }.width('100%').constraintSize({minHeight:this.readerViewportHeight+80}).justifyContent(FlexAlign.Start)
                 .onAreaChange((_,area)=>{
@@ -4595,6 +4964,18 @@ struct Index {
               }
             })
 
+          Row({space: 8}) {
+            ForEach(['系统','衬线','等宽'], (name: string, idx: number) => {
+              Text(name).fontSize(14).textAlign(TextAlign.Center).layoutWeight(1).height(38)
+                .backgroundColor(this.readerFont === idx ? this.accent() : $r('app.color.ui_surface_button'))
+                .fontColor(this.readerFont === idx ? Color.White : $r('app.color.ui_text_primary'))
+                .borderRadius(19).onClick(() => { this.readerFont = idx; this.rebuildReaderPages(); })
+            })
+          }.margin({ top: 10 })
+          Text('段间距  ' + Math.round(this.readerGap)).fontSize(14).width('100%')
+            .fontColor($r('app.color.ui_text_secondary')).margin({ top: 10 })
+          Slider({ value: this.readerGap, min: 0, max: 36, step: 1 }).selectedColor(this.accent())
+            .onChange((gap: number) => { this.readerGap = gap; })
           Text(`页边距  ${Math.round(this.readerPageMargin)}`)
             .fontSize(14)
             .fontColor($r('app.color.ui_text_secondary'))
