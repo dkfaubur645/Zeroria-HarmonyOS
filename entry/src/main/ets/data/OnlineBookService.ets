@@ -1,3 +1,6 @@
+import { fileIo as fs } from '@kit.CoreFileKit';
+import { NovelReading, NovelPreferences } from './NovelReading';
+import { DataCodec } from './DataCodec';
 import { SourceHealth } from './SourceHealth';
 import { SourceCatalog } from './SourceCatalog';
 import { SourceProtocol } from './SourceProtocol';
@@ -24,9 +27,12 @@ export class ChapterReference {
   url: string = '';
   bookId: string = '';
   useSession: boolean = false;
+  pictures: string[] = [];
 }
 
 export class CatalogPreview {
+  partial: boolean = false;
+  version: number = 0;
   chapters: Array<ChapterReference> = new Array<ChapterReference>();
   locked: number = 0;
   frontMatter: number = 0;
@@ -85,6 +91,7 @@ export class OnlineDownloadCancelToken {
 export class OnlineBookService {
   private context: common.UIAbilityContext;
   private sources: Array<OnlineSource> = new Array<OnlineSource>();
+  failedSourceIds: string[] = [];
   private catalogGeneration: number = -1;
   private searchOptions: OnlineSearchOptions;
   private static recentGood: Map<string, number> = new Map<string, number>();
@@ -189,6 +196,9 @@ export class OnlineBookService {
       (selected === undefined || selected.has(source.id)) &&
       (source.id === 'fanqie' ? this.fanqieSearchEnabled() : !source.search.disabled &&
         source.search.url.length > 0 && source.search.result.length > 0));
+    this.failedSourceIds = [];
+    const failuresById: string[] = [];
+    this.failedSourceIds = failuresById;
     let failedSources = 0;
     let completedSources = 0;
     let timedOut = false;
@@ -226,14 +236,26 @@ export class OnlineBookService {
         report();
         let detail = '';
         try {
+          const key = JSON.stringify([source.id, source.version,source.baseUrl,source.search,keyword.trim(),
+            source.id === 'fanqie' ? AppStorage.get<number>('fanqieRevision') ?? 0 : 0, SourceCatalog.generation]);
+          const useCache = !!source.version && !(source.id === 'fanqie' && this.hasCustomFanqieEndpoint());
+          const cached = useCache ? NovelReading.cacheGet(key) : undefined;
+          if (cached !== undefined) {
+            bySource[index] = cached;
+            report(source.name + ' · 最近搜索');
+            continue;
+          }
           bySource[index] = await this.searchSource(source, keyword, sourceToken,
             (results: Array<OnlineBookResult>): void => {
               if (session.cancelled) return;
-              bySource[index] = results;
+              bySource[index] = results.slice(0,60);
               publish();
               report(`${source.name} 已找到 ${results.length} 个结果`);
             });
+          bySource[index] = bySource[index].slice(0,60);
+          if (useCache && !sourceToken.cancelled) NovelReading.cachePut(key,bySource[index]);
         } catch (error) {
+          if (!session.cancelled) failuresById.push(source.id);
           failedSources++;
           detail = `${source.name} 已跳过：${ErrorText.from(error as BusinessError)}`;
           failures.push(detail);
@@ -339,6 +361,7 @@ export class OnlineBookService {
         result.author = detail.author;
         const catalog = await this.fanqieNativeCatalog(source, detail.bookId, detail.chapterTotal, token);
         const preview = new CatalogPreview();
+        preview.version = source.version;
         preview.locked = catalog.locked;
         preview.frontMatter = catalog.frontMatter;
         preview.chapters = catalog.chapters.map((item: FanqieCatalogChapter): ChapterReference => {
@@ -358,14 +381,45 @@ export class OnlineBookService {
       const fallbackRefs = await this.parseToc(source, canonicalUrl, document, token);
       token.throwIfCancelled();
       const preview = new CatalogPreview();
+      preview.version = source.version;
+      const bookId = FanqieNative.bookIdFromUrl(canonicalUrl);
+      fallbackRefs.forEach((r: ChapterReference): void => {
+        r.bookId = bookId;
+        r.useSession = !this.hasCustomFanqieEndpoint() && FanqieWeb.enabled(this.context);
+      });
       preview.chapters = fallbackRefs;
       return preview;
     }
     const document = await this.requestDocument(result.url, source, '', false, token);
-    const refs = await this.parseToc(source, result.url, document, token);
-    token.throwIfCancelled();
+    result.bookName = this.selectValue(document,source.book.bookName,true) || this.genericBookTitle(document) || result.bookName;
+    result.author = this.cleanAuthor(this.selectValue(document,source.book.author,true) || result.author);
     const preview = new CatalogPreview();
-    preview.chapters = refs;
+    preview.version = source.version;
+    try {
+      preview.chapters = await this.parseToc(source, result.url, document, token);
+    } catch (e) {
+      token.throwIfCancelled();
+      if (source.id !== 'zeroxs' || !/HTTP 404|没有返回章节/.test(String(e))) throw new Error(String(e));
+    }
+    token.throwIfCancelled();
+    if (!preview.chapters.length && source.id === 'zeroxs') {
+      const id = /\/txt_1\/(\d+)\.html/.exec(result.url);
+      if (id) {
+        const prefix = source.baseUrl + 'txt_1/' + id[1] + '/';
+        const seen = new Set<string>();
+        for (const a of SimpleHtml.select(document,'.catalog.panel > ul a[href]')) {
+          const url = a.absoluteUrl('href');
+          if (!url.startsWith(prefix) || !/^\d+\.html$/.test(url.slice(prefix.length)) || seen.has(url) || !a.text()) continue;
+          seen.add(url);
+          const one = new ChapterReference();
+          one.title = a.text();
+          one.url = url;
+          preview.chapters.push(one);
+          if (seen.size === 30) break;
+        }
+        preview.partial = preview.chapters.length > 0;
+      }
+    }
     return preview;
   }
 
@@ -475,19 +529,33 @@ export class OnlineBookService {
     }
 
     let normalizedFormat = format.toLowerCase() === 'epub' ? 'epub' : 'txt';
+    const initialPreferences = new NovelReading(this.context).settings();
     const identity = JSON.stringify([source.id, result.url, normalizedFormat, source.chapter,
       references.map((reference: ChapterReference): string => `${reference.url}|${reference.title}`)]);
     const downloadKey = OnlineDownloadState.key(identity);
     const snapshot = LibraryStore.load(this.context);
-    const sameIdentity = snapshot.books.find((book: BookRecord): boolean => book.downloadKey === downloadKey);
-    const sameTitleAuthor = snapshot.books.find((book: BookRecord): boolean =>
-      book.title.trim().toLowerCase() === title.trim().toLowerCase() &&
-      book.author.trim().toLowerCase() === author.trim().toLowerCase());
-    // Isolate completed books from a different source or local import so old editions stay intact.
-    const differentOrigin = sameIdentity === undefined && sameTitleAuthor !== undefined &&
-      sameTitleAuthor.downloadComplete &&
-      (sameTitleAuthor.origin === undefined || sameTitleAuthor.origin.sourceId !== source.id);
-    const existing = sameIdentity ?? (differentOrigin ? undefined : sameTitleAuthor);
+    const originMatches = (item: BookRecord): boolean =>
+      item.origin?.sourceId === source.id && item.origin.url === result.url;
+    const sameTitleAuthor = snapshot.books.find((item: BookRecord): boolean =>
+      item.title.trim().toLowerCase() === title.trim().toLowerCase() &&
+      item.author.trim().toLowerCase() === author.trim().toLowerCase());
+    // A title is a display hint only. Never merge a local import or a different edition.
+    const candidates = snapshot.books.filter((b: BookRecord): boolean => originMatches(b) ||
+      (!b.origin && b.downloadKey === downloadKey));
+    const exact = candidates.filter((b: BookRecord): boolean => b.downloadKey === downloadKey);
+    if (exact.length > 1 || (!exact.length && candidates.length > 1)) throw new Error('发现多个相同链接的版本，请先检查书架');
+    const existing = exact.length ? exact[0] : candidates[0];
+    const differentOrigin = !existing && sameTitleAuthor !== undefined;
+    let preferences = initialPreferences;
+    if (existing && !existing.downloadComplete) {
+      if (existing.downloadPreferences) {
+        preferences = NovelReading.sanitize(JSON.parse(existing.downloadPreferences) as NovelPreferences);
+      } else {
+        preferences = new NovelPreferences();
+        preferences.removeAds = false;
+        preferences.pictures = false;
+      }
+    }
     let displayTitle = title.length > 0 ? title : result.bookName;
     if (differentOrigin) {
       const candidateTitle = `${displayTitle}（${source.name}）`;
@@ -497,7 +565,7 @@ export class OnlineBookService {
     }
     let base:ChapterRecord[]=[]
     if(existing && existing.downloadComplete){
-      if(!author || ['未知作者','未知','匿名','佚名'].includes(author) || existing.title.trim()!==title.trim() || existing.author.trim()!==author.trim())
+      if(!author || ['未知作者','未知','匿名','佚名'].includes(author) || (existing.origin?.bookName && existing.origin.bookName !== title && existing.title !== title) || existing.author.trim()!==author.trim())
         throw new Error('无法确认同名作品的作者，已保留原书')
       base=LibraryStore.loadChapters(existing)
       references=this.additions(base,references)
@@ -513,10 +581,9 @@ export class OnlineBookService {
     }
     const now = Date.now();
     const id = existing === undefined ? `${now}_online` : existing.id;
-    const directory = LibraryStore.bookDirectory(this.context, id);
-    const chapterPath = existing === undefined || existing.chapterFilePath.length === 0 ?
-      `${directory}/chapters.json` : existing.chapterFilePath;
-    const book = existing === undefined ? new BookRecord() : existing;
+    const root = LibraryStore.bookDirectory(this.context,id);
+
+    const book: BookRecord = existing === undefined ? new BookRecord() : JSON.parse(JSON.stringify(existing)) as BookRecord;
     book.id = id;
     if (book.syncId.length === 0) book.syncId = `online-${id}`;
     book.title = displayTitle;
@@ -524,7 +591,7 @@ export class OnlineBookService {
     if (existing === undefined) book.category = '未分类';
     book.description = description;
     book.fileType = normalizedFormat;
-    book.chapterFilePath = chapterPath;
+
     book.totalChapters = references.length;
     book.createdAt = book.createdAt > 0 ? book.createdAt : now;
     book.updatedAt = now;
@@ -532,11 +599,31 @@ export class OnlineBookService {
     book.syncContentHash = '';
     // Existing complete books stay intact until their replacement finishes.
     const incremental = existing === undefined || !existing.downloadComplete;
-    if (existing !== undefined && !existing.downloadComplete && existing.downloadKey !== downloadKey) {
+    const chapter = source.chapter;
+    const legacy: Record<string,string> = {};
+    legacy['title'] = chapter.title;
+    legacy['content'] = chapter.content;
+    legacy['filterTxt'] = chapter.filterTxt;
+    legacy['filterTag'] = chapter.filterTag;
+    legacy['nextPage'] = chapter.nextPage;
+    legacy['nextPageInJs'] = chapter.nextPageInJs;
+    legacy['nextChapterLink'] = chapter.nextChapterLink;
+    const oldKey = OnlineDownloadState.key(JSON.stringify([source.id,result.url,normalizedFormat,legacy,
+      references.map((r: ChapterReference): string => r.url + '|' + r.title)]));
+    const prior = existing && existing.downloadSourceVersion === undefined && !source.chapter.sameChapterOnly &&
+      existing.downloadKey === oldKey;
+    if (existing && !existing.downloadComplete && ((!prior && existing.downloadKey !== downloadKey) ||
+      (existing.downloadSourceVersion !== undefined && existing.downloadSourceVersion !== source.version))) {
       throw new Error('书源、下载格式、目录或解析规则已变化，请选择原书源与格式，或删除未完成书籍后重新下载');
     }
     const resumed = existing !== undefined && !existing.downloadComplete ? LibraryStore.loadChapters(existing) : [];
+    if (resumed.length > references.length || resumed.some((c: ChapterRecord,i: number): boolean =>
+      c.title !== references[i].title || !c.content?.trim())) throw new Error('续传章节与原目录不匹配，已保留原书');
+    const directory = LibraryStore.generation(this.context,id);
+    const chapterPath = directory + '/chapters.json';
+    book.chapterFilePath = chapterPath;
     let lastPublished = 0;
+    let missingPictures = existing?.missingPictures ?? 0;
     let published = existing !== undefined;
     const publish = (chapters: Array<ChapterRecord>, complete: boolean = false, originalPath: string = ''): BookRecord => {
       const latest = LibraryStore.load(this.context);
@@ -556,6 +643,9 @@ export class OnlineBookService {
       target.totalChapters = base.length+references.length;
       target.availableChapters = chapters.length;
       target.downloadKey = downloadKey;
+      target.downloadSourceVersion = source.version;
+      target.downloadPreferences = JSON.stringify(preferences);
+      target.missingPictures = missingPictures;
       target.downloadComplete = complete;
       target.downloadRevision = (target.downloadRevision ?? 0) + 1;
       target.fileType = normalizedFormat;
@@ -576,7 +666,7 @@ export class OnlineBookService {
     resumed.forEach((chapter: ChapterRecord, index: number): void => {
       publisher.complete(index, chapter);
     });
-    if (resumed.length > 0) onReadable?.(book);
+    if (resumed.length > 0) onReadable?.(existing ?? book);
     let chapters = new Array<ChapterRecord>();
     try {
       chapters = await this.downloadChapters(source, references, progress, cancelToken, cache, resumed,
@@ -584,14 +674,14 @@ export class OnlineBookService {
           const appended = publisher.complete(index, chapter);
           if (incremental && appended.length > 0 &&
             (!published || Date.now() - lastPublished >= 750)) publish(publisher.readable());
-        });
+        },preferences,normalizedFormat === 'epub' ? directory : '',(): void => { missingPictures++; });
       cancelToken.throwIfCancelled();
       if(base.length) chapters=base.concat(chapters)
       progress?.(`正在生成 ${normalizedFormat.toUpperCase()} 文件`, chapters.length, chapters.length);
-      const originalPath = await OnlineBookExporter.write(directory, title, author, description, chapters, normalizedFormat);
+      const originalPath = await OnlineBookExporter.write(directory, title, author, description, chapters, normalizedFormat,book.coverPath ?? '',root);
       cancelToken.throwIfCancelled();
       const completedBook = publish(chapters, true, originalPath);
-      progress?.('下载完成，已加入书架', chapters.length, chapters.length);
+      progress?.(missingPictures ? '下载完成，有 ' + missingPictures + ' 张插图未保存' : '下载完成，已加入书架', chapters.length, chapters.length);
       return completedBook;
     } catch (error) {
       const readable = publisher.readable();
@@ -602,80 +692,21 @@ export class OnlineBookService {
     }
   }
 
-  private async downloadLegacyToLibrary(result: OnlineBookResult, progress?: OnlineProgress): Promise<BookRecord> {
+  async trial(result: OnlineBookResult, detail: CatalogPreview, index: number,
+    token: OnlineDownloadCancelToken = new OnlineDownloadCancelToken()): Promise<string> {
     await this.ensureSources();
-    const source = this.sources.find((item: OnlineSource): boolean => item.id === result.sourceId);
-    if (source === undefined) {
-      throw new Error('书源已不存在，请重新搜索');
+    token.throwIfCancelled();
+    const source = this.sources.find((v: OnlineSource): boolean => v.id === result.sourceId && v.enabled);
+    if (!source || (detail.version && source.version !== detail.version)) throw new Error('书源已变化，请重新加载目录');
+    const ref = detail.chapters[index];
+    if (!ref || !this.sameHost(ref.url,source.baseUrl) || !this.sameHost(result.url,source.baseUrl)) {
+      throw new Error('章节地址无效，请重新加载目录');
     }
-    if (progress !== undefined) {
-      progress('正在读取书籍信息');
-    }
-    const bookDocument = await this.requestDocument(result.url, source);
-    const title = this.fallback(this.selectValue(bookDocument, source.book.bookName, true), result.bookName);
-    const author = this.cleanAuthor(this.fallback(this.selectValue(bookDocument, source.book.author, true), result.author));
-    const category = this.fallback(this.selectValue(bookDocument, source.book.category, true), result.category);
-    const description = this.selectValue(bookDocument, source.book.intro, true);
-    const references = await this.parseToc(source, result.url);
-    if (references.length === 0) {
-      throw new Error('书源没有返回章节目录');
-    }
-    const snapshot = LibraryStore.load(this.context);
-    const existing = snapshot.books.find((book: BookRecord): boolean => book.title === title && book.author === author);
-    if (existing !== undefined && progress !== undefined) {
-      progress('已找到书架中的同名书，将在下载完成后更新');
-    }
-    const chapters = new Array<ChapterRecord>();
-    for (let index = 0; index < references.length; index++) {
-      if (progress !== undefined) {
-        progress(`下载章节 ${index + 1}/${references.length}`);
-      }
-      const reference = references[index];
-      const content = await this.downloadChapter(source, reference);
-      chapters.push(new ChapterRecord(reference.title, content));
-    }
-    if (existing !== undefined) {
-      const chapterPath = existing.chapterFilePath.length > 0 ? existing.chapterFilePath :
-        `${LibraryStore.bookDirectory(this.context, existing.id)}/chapters.json`;
-      LibraryStore.saveChapters(chapterPath, chapters);
-      const now = Date.now();
-      existing.title = title.length > 0 ? title : result.bookName;
-      existing.author = author.length > 0 ? author : '未知作者';
-
-      existing.description = description.length > 0 ? description : existing.description;
-      existing.fileType = 'txt';
-      existing.chapterFilePath = chapterPath;
-      existing.totalChapters = chapters.length;
-      existing.currentChapterIndex = Math.max(0, Math.min(existing.currentChapterIndex, chapters.length - 1));
-      existing.currentPageIndex = 0;
-      existing.scrollOffset = 0;
-      existing.updatedAt = now;
-      existing.syncUpdatedAt = now;
-      existing.syncContentHash = '';
-      snapshot.books.sort((left: BookRecord, right: BookRecord): number => right.updatedAt - left.updatedAt);
-      LibraryStore.save(this.context, snapshot);
-      return existing;
-    }
-    const now = Date.now();
-    const id = `${now}_online`;
-    const directory = LibraryStore.bookDirectory(this.context, id);
-    const book = new BookRecord();
-    book.id = id;
-    book.title = title.length > 0 ? title : result.bookName;
-    book.author = author.length > 0 ? author : '未知作者';
-    if (existing === undefined) book.category = '未分类';
-    book.description = description;
-    book.fileType = 'txt';
-    book.originalFilePath = '';
-    book.chapterFilePath = `${directory}/chapters.json`;
-    book.totalChapters = chapters.length;
-    book.createdAt = now;
-    book.updatedAt = now;
-    LibraryStore.saveChapters(book.chapterFilePath, chapters);
-    snapshot.books.push(book);
-    snapshot.books.sort((left: BookRecord, right: BookRecord): number => right.updatedAt - left.updatedAt);
-    LibraryStore.save(this.context, snapshot);
-    return book;
+    const all = new Set<string>(detail.chapters.map((r: ChapterReference): string => r.url));
+    const body = await this.downloadChapter(source,ref,token,all);
+    token.throwIfCancelled();
+    if (NovelReading.pending(source.id,body)) throw new Error('网站暂未提供本章正文');
+    return body;
   }
 
   private async ensureSources(): Promise<void> {
@@ -931,6 +962,7 @@ export class OnlineBookService {
         await this.requestDocument(currentUrl, source, '', false, cancelToken, source.toc.timeoutMillis, '目录');
       OnlineRuleAdapter.applyTocTransform(document, source.id);
       const nodes = OnlineRuleAdapter.tocLinks(document,source.toc.list,source.toc.item,source.toc.baseUri,bookId);
+      if (pageIndex > 0 && !nodes.length) throw new Error('目录分页缺失，未保存残缺目录');
       nodes.forEach((node: HtmlNode): void => {
         const title = node.text();
         const url = this.nodeUrl(node);
@@ -964,8 +996,9 @@ export class OnlineBookService {
 
   private async downloadChapters(source: OnlineSource, references: Array<ChapterReference>, progress: OnlineProgress | undefined,
     cancelToken: OnlineDownloadCancelToken, cache: OnlineChapterCache,
-    resumed: Array<ChapterRecord>, onChapter: (index: number, chapter: ChapterRecord) => void): Promise<Array<ChapterRecord>> {
-    const contents = new Array<string>(references.length).fill('');
+    resumed: Array<ChapterRecord>, onChapter: (index: number, chapter: ChapterRecord) => void,
+    preferences: NovelPreferences, output: string, missing: () => void): Promise<Array<ChapterRecord>> {
+    const chapters = new Array<ChapterRecord>(references.length);
     const usesFanqieSession = source.id === 'fanqie' && !this.hasCustomFanqieEndpoint() && FanqieWeb.enabled(this.context);
     const workerCount = usesFanqieSession ? 1 : Math.max(1, Math.min(source.crawl.concurrency, references.length));
     let cursor = 0;
@@ -986,18 +1019,28 @@ export class OnlineBookService {
         const reference = references[index];
         const fanqieMode = source.id === 'fanqie' ?
           (this.hasCustomFanqieEndpoint() ? 'custom' : (reference.useSession ? 'svip' : 'public')) : '';
-        const identity = fanqieMode.length > 0 ?
-          JSON.stringify([source.id, fanqieMode, reference.url, reference.title, source.chapter, references[index + 1]?.url ?? '']) :
-          JSON.stringify([source.id, reference.url, reference.title, source.chapter, references[index + 1]?.url ?? '']);
-        let content = index < resumed.length ? resumed[index].content : await cache.read(identity);
-        if (content.length === 0) {
-          content = await this.downloadChapter(source, reference, workerToken, knownChapters);
-          workerToken.throwIfCancelled();
-          await cache.write(identity, content);
+        const identity = JSON.stringify([source.id,source.version,fanqieMode,reference.url,reference.title,source.chapter,
+          references[index+1]?.url ?? '',fanqieMode && fanqieMode !== 'public' ? AppStorage.get<number>('fanqieRevision') ?? 0 : 0]);
+        let chapter = resumed[index];
+        if (chapter === undefined) {
+          const keepPictures = !!output && preferences.pictures && !fanqieMode;
+          const canCache = fanqieMode !== 'custom' && !keepPictures;
+          let raw = canCache ? await cache.read(identity) : '';
+          if (!raw || NovelReading.pending(source.id,raw)) {
+            raw = await this.downloadChapter(source, reference, workerToken, knownChapters);
+            workerToken.throwIfCancelled();
+            if (NovelReading.pending(source.id,raw)) throw new Error('本章尚未发布');
+            if (canCache) await cache.write(identity, raw);
+          }
+          chapter = new ChapterRecord(reference.title,NovelReading.body(source.id,raw,preferences));
+          chapter.key = DataCodec.digest(source.id + '\n' + reference.url);
+          if (keepPictures && reference.pictures.length) {
+            chapter.images = await this.attachPictures(source,reference,output,index,workerToken,missing);
+          }
         }
         workerToken.throwIfCancelled();
-        contents[index] = content;
-        onChapter(index, new ChapterRecord(reference.title, content));
+        chapters[index] = chapter;
+        onChapter(index,chapter);
         completed++;
         progress?.(`下载章节 ${completed}/${references.length} · ${reference.title}`, completed, references.length);
       }
@@ -1013,8 +1056,42 @@ export class OnlineBookService {
     cancelToken.unregister(abort);
     cancelToken.throwIfCancelled();
     if (failure !== undefined) throw new Error(String(failure));
-    return references.map((reference: ChapterReference, index: number): ChapterRecord =>
-      new ChapterRecord(reference.title, contents[index]));
+    return chapters;
+  }
+
+  private async attachPictures(source: OnlineSource, ref: ChapterReference, directory: string,
+    chapterIndex: number, token: OnlineDownloadCancelToken, missing: () => void): Promise<string[]> {
+    const files: string[] = [];
+    for (let i = 0; i < ref.pictures.length; i++) {
+      const url = ref.pictures[i];
+      if (!SourceProtocol.allowed(source,url)) continue;
+      token.throwIfCancelled();
+      await this.waitForSource(source,false,token);
+      const client = http.createHttp();
+      const path = directory + '/illustration-' + chapterIndex + '-' + i + '.img';
+      try {
+        const reply = await this.requestResponse(client,url,{
+          method: http.RequestMethod.GET, header: { 'User-Agent': SourceProtocol.MOBILE,'Referer': source.baseUrl },
+          maxLimit: 8 * 1024 * 1024, maxRedirects: 0, readTimeout: 15000, connectTimeout: 7000,
+          expectDataType: http.HttpDataType.ARRAY_BUFFER
+        },16000,token);
+        const b = new Uint8Array(reply.result as ArrayBuffer);
+        if (reply.responseCode !== 200 || b.length < 24 || !(b[0] === 255 && b[1] === 216 ||
+          b[0] === 137 && b[1] === 80 || b[0] === 71 && b[1] === 73 || b[0] === 82 && b[8] === 87)) {
+          throw new Error('插图响应无效');
+        }
+        const file = fs.openSync(path,fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+        try {
+          if (fs.writeSync(file.fd,b.buffer) !== b.length) throw new Error('插图写入不完整');
+          fs.fsyncSync(file.fd);
+        } finally { fs.closeSync(file); }
+        files.push(path);
+      } catch (_) {
+        token.throwIfCancelled();
+        missing();
+      } finally { client.destroy(); }
+    }
+    return files;
   }
 
   private async downloadChapter(source: OnlineSource, reference: ChapterReference,
@@ -1033,6 +1110,7 @@ export class OnlineBookService {
         if (attempt > 0) {
           await this.delay(Math.max(500, source.crawl.minIntervalMillis) * attempt, cancelToken);
         }
+        reference.pictures = [];
         const pages = new Array<string>();
         const visited = new Set<string>();
         const parts = new Array<string>();
@@ -1055,11 +1133,17 @@ export class OnlineBookService {
             if (source.chapter.filterTag.length > 0) {
               SimpleHtml.select(content, source.chapter.filterTag).forEach((node: HtmlNode): void => node.remove());
             }
+            for (const img of SimpleHtml.select(content,'img')) {
+              const href = SimpleHtml.resolveUrl(pageUrl,img.attr('data-src') || img.attr('data-original') || img.attr('src'));
+              if (reference.pictures.length < 12 && SourceProtocol.allowed(source,href) &&
+                !reference.pictures.includes(href)) reference.pictures.push(href);
+            }
             const contentText = this.normalizeParagraphs(OnlineRuleAdapter.chapterText(content, source.chapter.content));
             if (contentText.length > 0) {
               pageParts.push(contentText);
             }
           });
+          const paging = /第\s*[(（]\s*(\d+)\s*\/\s*(\d+)\s*[)）]\s*页/.exec(pageParts.join(''));
           let text = pageParts.join('\n\n');
           if (source.chapter.filterTxt.length > 0) {
             try {
@@ -1072,7 +1156,7 @@ export class OnlineBookService {
           if (normalized.length > 0) {
             parts.push(normalized);
           }
-          if (!normalized || /^(?:本章(?:节)?(?:内容)?(?:正在|尚未|暂未|暂时无法)(?:更新|加载|显示)|章节内容正在手打中|正文加载中|正在转码)/.test(normalized)) {
+          if (NovelReading.pending(source.id,normalized)) {
             throw new OnlineHttpError('站点尚未提供本页正文，没有保存残缺章节', false);
           }
           const scriptTarget = OnlineRuleAdapter.nextScript(document,source.chapter.nextPageInJs);
@@ -1092,6 +1176,8 @@ export class OnlineBookService {
               }
             }
           }
+          if (source.chapter.sameChapterOnly && paging && Number(paging[1]) < Number(paging[2]) &&
+            pages.length === pageIndex + 1) throw new OnlineHttpError('本章下一页缺失，未保存残缺正文', false);
         }
         if (pages.some((url: string): boolean => !visited.has(url))) {
           throw new Error('章节分页超过安全上限，不缓存残缺正文');
@@ -1622,7 +1708,7 @@ export class OnlineBookService {
   }
 
   private fallback(value: string, fallback: string): string {
-    return value.trim().length > 0 ? value.trim() : fallback.trim();
+    return value?.trim() || fallback?.trim() || '';
   }
 
   private replacementCount(value: string): number {

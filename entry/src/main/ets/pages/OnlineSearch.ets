@@ -1,3 +1,5 @@
+import { NovelOptions } from '../components/NovelOptions';
+import { NovelReading, TrialPosition } from '../data/NovelReading';
 import { Fanqie } from '../data/Fanqie';
 import { FanqieWeb } from '../data/FanqieWeb';
 import { PlatformAccountsSheet } from '../components/PlatformAccounts';
@@ -6,7 +8,7 @@ import { preferences } from '@kit.ArkData'
 import { common } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
 import { OnlineDownloadManager } from '../data/OnlineDownloadManager';
-import { OnlineBookService, OnlineDownloadCancelToken } from '../data/OnlineBookService';
+import { OnlineBookService, OnlineDownloadCancelToken, CatalogPreview, ChapterReference } from '../data/OnlineBookService';
 import { OnlineSearchGrouper } from '../data/OnlineSearchGrouper';
 import { OnlineBookGroup, OnlineBookResult, OnlineSourceInfo } from '../model/Models';
 
@@ -44,6 +46,7 @@ export struct OnlineSearch {
     this.stopSearch()
     this.searched=false
     this.groups=[]
+    this.retryIds=[]
     this.query=''
     this.selectedGroupIndex=-1
   }
@@ -75,6 +78,8 @@ export struct OnlineSearch {
 
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    this.localReading = new NovelReading(context);
+    this.recent = this.localReading.recent();
     this.service = new OnlineBookService(context);
     this.db=preferences.getPreferencesSync(context,{name:'discovery'})
     this.history=this.db.getSync('history',[]) as string[]
@@ -82,6 +87,7 @@ export struct OnlineSearch {
   }
 
   aboutToDisappear(): void {
+    this.closeTrial();
     this.stopSearch();
     this.previewToken?.cancel()
   }
@@ -140,7 +146,7 @@ export struct OnlineSearch {
     this.selectedSourceIds = values;
   }
 
-  private async submit(): Promise<void> {
+  private async submit(retry: boolean = false): Promise<void> {
     if (this.busy) return;
     const value = this.query.trim();
     if (value.length === 0) {
@@ -148,7 +154,7 @@ export struct OnlineSearch {
       return;
     }
     this.mode=(/^https?:\/\//i.test(value) || /^[0-9]{10,22}$/.test(value))?'url':'keyword'
-    if (this.mode==='keyword' && this.selectedSourceIds.length === 0) {
+    if (this.mode==='keyword' && !this.scopeFanqie && this.selectedSourceIds.length === 0) {
       promptAction.showToast({ message: '请至少选择一个书源' });
       return;
     }
@@ -169,22 +175,29 @@ export struct OnlineSearch {
     const ticket = ++this.searchTicket;
     const token = new OnlineDownloadCancelToken('搜索已取消');
     this.searchToken = token;
-    this.groups = new Array<OnlineBookGroup>();
+    const selected = retry ? this.retryIds.slice() : this.scopeFanqie ? ['fanqie'] : this.selectedSourceIds;
+    const saved: OnlineBookResult[] = [];
+    if (retry) this.groups.forEach((g: OnlineBookGroup): void => {
+      g.versions.forEach((v: OnlineBookResult): void => { saved.push(v); });
+    });
+    else this.groups = [];
+    this.retryIds = [];
     this.statusText = '准备搜索…';
     try {
-      const results = await this.service!.searchSelected(value, this.selectedSourceIds,
+      const results = await this.service!.searchSelected(value, selected,
         (message: string): void => {
           if (ticket === this.searchTicket) this.statusText = message;
         }, token, (results: Array<OnlineBookResult>): void => {
           if (ticket !== this.searchTicket) return;
-          this.updateSearchResults(results, value);
+          this.updateSearchResults(saved.concat(results), value);
         });
       if (ticket !== this.searchTicket) return;
-      this.updateSearchResults(results, value);
+      this.updateSearchResults(saved.concat(results), value);
     } catch (error) {
       if (ticket === this.searchTicket) this.statusText = String(error);
     } finally {
       if (ticket === this.searchTicket) {
+        this.retryIds = this.service?.failedSourceIds.slice() ?? [];
         this.busy = false;
         this.searchToken = undefined;
       }
@@ -232,7 +245,142 @@ export struct OnlineSearch {
       })
     }.padding(22).width('100%')
   }
-  private async preview(result:OnlineBookResult):Promise<void>{
+  private localReading?: NovelReading;
+  private catalog: CatalogPreview = new CatalogPreview();
+  private readingToken?: OnlineDownloadCancelToken;
+  private trialScroller: Scroller = new Scroller();
+  @State private recent: TrialPosition[] = [];
+  @State private trialIndex: number = -1;
+  @State private trialText: string = '';
+  @State private trialMessage: string = '';
+  @State private trialBusy: boolean = false;
+  @State private partial: boolean = false;
+  @State private retryIds: string[] = [];
+  @State private scopeFanqie: boolean = false;
+  @State private trialFont: number = 19;
+
+  private closeTrial(): void {
+    this.saveTrial();
+    this.readingToken?.cancel();
+    this.trialIndex = -1;
+    this.trialText = '';
+    this.trialBusy = false;
+    this.trialMessage = '';
+  }
+
+  private saveTrial(): void {
+    const ref = this.catalog.chapters[this.trialIndex];
+    if (!ref || this.trialBusy || !this.trialText || !this.localReading) return;
+    try {
+      const offset = this.trialScroller.currentOffset().yOffset;
+      this.recent = this.localReading.remember(this.candidate,ref.title,ref.url,offset);
+    } catch (_) { /* The scroller is detached after a sheet closes. */ }
+  }
+
+  private async readTrial(index: number, scroll: number = 0): Promise<void> {
+    if (!this.service || !this.localReading || !this.catalog.chapters[index]) return;
+    this.saveTrial();
+    this.readingToken?.cancel();
+    const token = new OnlineDownloadCancelToken('已退出试读');
+    this.readingToken = token;
+    this.trialIndex = index;
+    this.trialBusy = true;
+    this.trialText = '';
+    this.trialMessage = '正在读取正文…';
+    try {
+      const text = await this.service.trial(this.candidate,this.catalog,index,token);
+      if (token.cancelled) return;
+      this.trialText = text;
+      this.trialMessage = '';
+      const ref = this.catalog.chapters[index];
+      try {
+        this.recent = this.localReading.remember(this.candidate,ref.title,ref.url,scroll);
+      } catch (_) { this.trialMessage = '阅读记录未能保存'; }
+      setTimeout((): void => {
+        if (!token.cancelled && this.trialIndex === index && this.pick) {
+          this.trialScroller.scrollTo({ xOffset: 0, yOffset: scroll, animation: false });
+        }
+      },100);
+    } catch (e) {
+      if (!token.cancelled) this.trialMessage = String(e.message).replace(/^(?:Error:\s*)+/,'') || '读取失败，可回到目录重试';
+    } finally { if (!token.cancelled) this.trialBusy = false; }
+  }
+
+  @Builder
+  private tryReading() {
+    Column({ space: 10 }) {
+      Row({space: 10}) {
+        Text('‹ 目录').fontColor(this.accent()).fontSize(16).padding(6).onClick(() => this.closeTrial())
+        Text(this.candidate.bookName).layoutWeight(1).fontColor($r('app.color.ui_text_secondary')).fontSize(14).maxLines(1)
+        Text('A−').padding(6).fontColor(this.accent()).onClick(() => { this.trialFont = Math.max(15,this.trialFont-2); })
+        Text('A+').padding(6).fontColor(this.accent()).onClick(() => { this.trialFont = Math.min(31,this.trialFont+2); })
+      }.width('100%').padding({ right: 24 })
+      Text(this.headings[this.trialIndex] ?? '').fontWeight(FontWeight.Bold).fontSize(21).maxLines(2)
+        .width('100%').fontColor($r('app.color.ui_text_primary'))
+      if (this.trialMessage) {
+        Text(this.trialMessage).fontColor($r('app.color.ui_text_secondary')).fontSize(14).maxLines(5)
+      }
+      if (this.trialBusy) {
+        LoadingProgress().width(34).height(34)
+        Blank()
+      } else if (this.trialText.length > 0) {
+        Scroll(this.trialScroller) {
+          Text(this.trialText).fontSize(this.trialFont).lineHeight(this.trialFont*1.85)
+            .fontColor($r('app.color.ui_text_primary')).width('100%').padding({top:8,bottom:36})
+        }.onScrollStop((): void => this.saveTrial()).width('100%').layoutWeight(1)
+          .align(Alignment.TopStart).scrollBar(BarState.Auto)
+      } else {
+        Button('重新读取').onClick(() => this.readTrial(this.trialIndex))
+        Blank()
+      }
+      Row({ space: 10 }) {
+        Button('上一章').height(38).layoutWeight(1).enabled(this.trialIndex>0 && !this.trialBusy)
+          .backgroundColor($r('app.color.ui_surface_button')).fontColor(this.accent())
+          .onClick(() => this.readTrial(this.trialIndex-1))
+        Text((this.trialIndex + 1) + ' / ' + this.headings.length).fontSize(13).fontColor($r('app.color.ui_text_secondary'))
+        Button('下一章').height(38).layoutWeight(1).enabled(this.trialIndex + 1 < this.headings.length && !this.trialBusy)
+          .backgroundColor(this.accent()).onClick(() => this.readTrial(this.trialIndex+1))
+      }.width('100%')
+    }.padding({left:22,right:22,top:20,bottom:18}).width('100%').height('100%')
+  }
+
+  @Builder
+  private recentList() {
+    Column({space:10}) {
+      Row() {
+        Text('最近在线阅读').fontSize(19).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary'))
+        Blank()
+        Text('清空').fontColor(this.accent()).fontSize(13).padding(6).onClick(() => {
+          this.getUIContext().showAlertDialog({
+            title: '清空在线阅读记录？', message: '仅移除本机的试读记录，书架和下载不受影响。',
+            primaryButton: { value: '取消', action: (): void => {} },
+            secondaryButton: { value: '清空', action: (): void => {
+              try { this.localReading?.clear(); this.recent = []; }
+              catch (_) { promptAction.showToast({message:'未能清空，请稍后重试'}); }
+            }}
+          });
+        })
+      }.width('100%')
+      Scroll() {
+        Row({space:10}) {
+          ForEach(this.recent,(p: TrialPosition) => {
+            Column({space:6}) {
+              Text(p.item.sourceName + '  ›').fontColor(this.accent()).fontSize(12).maxLines(1)
+              Text(p.item.bookName).fontWeight(FontWeight.Medium).fontSize(16).maxLines(1)
+                .fontColor($r('app.color.ui_text_primary')).textOverflow({overflow: TextOverflow.Ellipsis})
+              Text(p.chapter).fontSize(13).fontColor($r('app.color.ui_text_secondary')).maxLines(1)
+            }.width(188).padding(14).borderRadius(15).backgroundColor($r('app.color.ui_surface'))
+              .alignItems(HorizontalAlign.Start).onClick(() => this.preview(p.item,p))
+          },(p: TrialPosition): string => p.item.sourceId+p.item.url+p.time)
+        }
+      }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
+    }.width('100%')
+  }
+
+  private async preview(result:OnlineBookResult, resume?: TrialPosition):Promise<void>{
+    this.closeTrial()
+    this.catalog = new CatalogPreview();
+    this.partial = false;
     this.previewToken?.cancel()
     const token=new OnlineDownloadCancelToken()
     this.previewToken=token
@@ -247,12 +395,20 @@ export struct OnlineSearch {
       this.fanqieWebEnabled = FanqieWeb.enabled(context);
       const detail=await this.service!.previewDetail(result,token)
       if(!token.cancelled){
-        if(result.sourceId==='fanqie') this.candidate.bookName=result.bookName
+        this.catalog = detail;
+        this.partial = detail.partial;
+        this.candidate = JSON.parse(JSON.stringify(result)) as OnlineBookResult;
         const names=detail.chapters.map((c)=>c.title)
         this.headings=names
         this.previewLocked=detail.locked
         const lockedHint = detail.locked > 0 ? `（另有 ${detail.locked} 章锁定）` : ''
         this.previewMessage=names.length?'共 '+names.length+' 章'+lockedHint+' · '+names[names.length-1]:'此书源暂时没有目录'
+        if (detail.partial) this.previewMessage = '仅最近 ' + names.length + ' 章可试读，未获取完整目录';
+        if (resume) {
+          const i = detail.chapters.findIndex((r: ChapterReference): boolean => r.url === resume.link && r.title === resume.chapter);
+          if (i >= 0) this.readTrial(i,resume.scroll);
+          else this.previewMessage = '原章节已变化，请重新选择，不会改写原记录';
+        }
       }
     }catch(error){
       if(!token.cancelled){
@@ -289,15 +445,29 @@ export struct OnlineSearch {
       }
       List(){
         ForEach(this.headings,(heading:string,index:number)=>{
-          ListItem(){Text(heading).fontSize(15).fontColor($r('app.color.ui_text_primary')).padding(12).maxLines(2)}
+          ListItem(){
+            Row({space: 8}) {
+              Text(heading).fontSize(15).fontColor($r('app.color.ui_text_primary')).layoutWeight(1).maxLines(2)
+              Text('试读  ›').fontSize(13).fontColor(this.accent())
+            }.padding({top:14,bottom:14,left:4,right:4}).width('100%')
+              .onClick((): void => { this.readTrial(index); })
+          }
         },(h:string,i:number)=>i+':'+h)
       }.layoutWeight(1).width('100%').scrollBar(BarState.On).scrollBarWidth(7)
+      if (this.selectedGroupIndex >= 0 && (this.groups[this.selectedGroupIndex]?.versions.length ?? 0) > 1) {
+        Text('切换书源').fontColor(this.accent()).fontSize(15).onClick(() => {
+          this.previewToken?.cancel();
+          this.previewing = false;
+        })
+      }
+      if (!this.partial) {
       Row({space:8}){this.FormatSegment('TXT','txt');this.FormatSegment('EPUB','epub')}.width('100%')
       Button(this.headings.length?'下载或追加章节 · '+this.format.toUpperCase():'重新读取目录')
         .backgroundColor(this.accent()).width('100%').onClick(()=>{
           if(this.headings.length){this.pick=false;this.beginDownload(this.candidate)}
           else this.preview(this.candidate)
         })
+      }
     }.padding(22).width('100%').height('100%')
   }
   private beginDownload(result: OnlineBookResult): void {
@@ -510,7 +680,8 @@ export struct OnlineSearch {
 
   @Builder
   private versions(){
-    if(this.previewing){this.directory()}
+    if(this.trialIndex >= 0){ this.tryReading() }
+    else if(this.previewing){this.directory()}
     else if(this.selectedGroupIndex>=0 && this.selectedGroupIndex<this.groups.length){
       Column({space:14}){
         Text(this.groups[this.selectedGroupIndex].title).fontSize(21).fontWeight(FontWeight.Bold).maxLines(2)
@@ -537,17 +708,21 @@ export struct OnlineSearch {
 
   @Builder
   private tasks(){
+    Scroll() {
     Column({space:22}){
       Text('下载管理').fontSize(22).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary'))
       if(this.downloadStatus==='idle'){
         Text('暂无下载任务').fontColor($r('app.color.ui_text_secondary'))
       }else{this.DownloadCard()}
+      NovelOptions()
     }.width('100%').padding(22)
+    }.width('100%').height('100%')
   }
 
   @Builder
   private start(){
     Column({space:14}){
+      if (this.recent.length) { this.recentList() }
       if(this.history.length){
         Row(){
           Text('最近搜索').fontSize(20).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary'))
@@ -593,7 +768,7 @@ export struct OnlineSearch {
         TextInput({text:this.query,placeholder:'书名、作者或详情页网址'}).fontSize(16).layoutWeight(1)
           .fontColor($r('app.color.ui_text_primary')).placeholderColor($r('app.color.ui_text_muted'))
           .caretColor(this.accent()).backgroundColor(Color.Transparent).padding(0).enterKeyType(EnterKeyType.Search)
-          .onChange((s:string)=>{if(!s)this.clear();else this.query=s})
+          .onChange((s:string)=>{this.retryIds = [];if(!s)this.clear();else this.query=s})
           .onSubmit(()=>{this.stopSearch();this.submit()})
         if(this.query.length){
           Text('×').width(26).fontSize(22).textAlign(TextAlign.Center).fontColor($r('app.color.ui_text_secondary')).onClick(()=>this.clear())
@@ -610,18 +785,29 @@ export struct OnlineSearch {
       }})
 
         Blank()
+        if (!this.busy) {
+          Text(this.scopeFanqie ? '✓ 只搜番茄' : '只搜番茄').fontSize(14)
+            .fontColor(this.scopeFanqie ? this.accent() : $r('app.color.ui_text_secondary')).onClick(() => {
+              this.scopeFanqie = !this.scopeFanqie;
+              this.retryIds = [];
+            })
+          Blank()
+        }
         if(this.busy){
           Text('停止').fontColor($r('app.color.ui_text_error')).onClick(()=>this.stopSearch())
           Blank()
         }
         Text(this.downloadStatus==='running'?'下载中 '+this.downloadCompleted+'/'+this.downloadTotal:'下载管理')
           .fontColor(this.accent()).fontSize(15).onClick(()=>this.downloads=true)
-      .bindSheet($$this.downloads,this.tasks(),{height:'52%',showClose:true})
+      .bindSheet($$this.downloads,this.tasks(),{height:'68%',showClose:true})
       }.width('100%').padding({left:6,right:6}).height(32)
       if(this.searched){
         Row({space:8}){
           if(this.busy){LoadingProgress().width(18).height(18).color(this.accent())}
           Text(this.statusText).layoutWeight(1).fontSize(12).maxLines(1).fontColor($r('app.color.ui_text_secondary'))
+          if (this.retryIds.length && !this.busy) {
+            Text('重试 ' + this.retryIds.length + ' 个来源').fontSize(13).fontColor(this.accent()).onClick(() => this.submit(true))
+          }
           Text(this.groups.length+' 本').fontSize(13).fontColor(this.accent())
         }.width('100%')
       }
@@ -662,6 +848,7 @@ export struct OnlineSearch {
       }.layoutWeight(1).width('100%')
     }.width('100%').height('100%').safeAreaPadding({top:8}).backgroundColor($r('app.color.ui_background'))
       .bindSheet($$this.pick,this.versions(),{height:'80%',showClose:true,onDisappear:()=>{
+        this.closeTrial()
         this.previewToken?.cancel()
         this.previewing=false
       }})

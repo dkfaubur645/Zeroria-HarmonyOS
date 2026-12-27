@@ -61,7 +61,7 @@ export class OnlineDownloadManager {
             this.updateNotificationTarget(context, book.id);
           }
         });
-      this.publish('completed', `《${book.title}》下载完成，已加入书架`, book.totalChapters,
+      this.publish('completed', `《${book.title}》下载完成，已加入书架` + ((book.missingPictures ?? 0) ? '，有 ' + book.missingPictures + ' 张插图未保存' : ''), book.totalChapters,
         book.totalChapters, book.title, book);
     } catch (error) {
       const message = String(error);

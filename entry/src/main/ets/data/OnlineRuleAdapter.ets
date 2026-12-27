@@ -103,6 +103,7 @@ export class OnlineRuleAdapter {
       const index = parent.children.indexOf(script);
       const wrapper = SimpleHtml.parse(`<div>${replacement}</div>`, script.baseUrl).children[0];
       wrapper.parent = parent;
+      wrapper.tail = script.tail;
       parent.children.splice(index, 1, wrapper);
     });
   }

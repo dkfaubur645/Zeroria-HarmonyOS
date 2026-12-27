@@ -1,3 +1,5 @@
+import { OnlineBookService, OnlineDownloadCancelToken } from '../data/OnlineBookService';
+import { NovelReading, NovelPreferences } from '../data/NovelReading';
 import { SourceCatalog, SourceTransfer } from '../data/SourceCatalog';
 import { SourceHealth, HealthRow } from '../data/SourceHealth';
 import { SourceProtocol } from '../data/SourceProtocol';
@@ -36,11 +38,36 @@ export class Regression {
     }
     if (!LibraryStore.bookDirectory(ctx,'qa-1').startsWith(ctx.filesDir + '/qa_parity/')) throw new Error('Isolation');
     if (want.parameters?.parity === 'results') hilog.info(0x0000,'ZParity','%{public}s',Regression.results.slice(-24).join(' | '));
+    if (want.parameters?.parity === 'novel') Regression.novel(ctx);
     if (want.parameters?.parity === 'sources') Regression.sources(ctx);
     if (want.parameters?.parity === 'files') Regression.files(ctx);
     if (want.parameters?.parity === 'seed') Regression.seed(ctx);
     if (want.parameters?.parity === 'probe') Regression.probe();
     if (want.parameters?.parity === 'check') Regression.check(ctx);
+  }
+
+  static async novel(ctx: common.UIAbilityContext): Promise<void> {
+    try {
+      const p = new NovelPreferences();
+      const clean = NovelReading.body('xszj','请收藏本站\n你好',p) === '你好';
+      p.conversion = 'traditional';
+      const traditional = NovelReading.body('fanqie','汉语',p);
+      p.conversion = 'simplified';
+      const simplified = NovelReading.body('xszj',traditional,p);
+      Regression.report('novel','filter=' + clean + ' traditional=' + traditional + ' simplified=' + simplified +
+        ' recent=' + new NovelReading(ctx).recent().length + ' offset=' + (new NovelReading(ctx).recent()[0]?.scroll ?? -1));
+    } catch (e) { Regression.report('novel','conversion unavailable ' + String(e.message).slice(0,55)); }
+    let phase = 'catalog';
+    try {
+      const service = new OnlineBookService(ctx);
+      const result = await service.resultForUrl('7077516958534470656',['fanqie']);
+      const token = new OnlineDownloadCancelToken();
+      const detail = await service.previewDetail(result,token);
+      Regression.report('trial','catalog=' + detail.chapters.length + ' locked=' + detail.locked);
+      phase = 'chapter';
+      const text = await service.trial(result,detail,0,token);
+      Regression.report('trial','public readable=' + (text.length > 20));
+    } catch (e) { Regression.report('trial',phase + ' ' + String(e.message).slice(0,90)); }
   }
 
   static async sources(ctx: common.UIAbilityContext): Promise<void> {

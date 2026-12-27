@@ -38,6 +38,7 @@ global.AppStorage = { get: (key) => storage.get(key), setOrCreate: (key, value) 
 let secret;
 const mockPrefs = new Map();
 const kits = {
+  '@kit.LocalizationKit': { i18n:{} },
   '@kit.CryptoArchitectureKit': require('./qa/runtime.cjs').kits['@kit.CryptoArchitectureKit'],
   '@kit.AssetStoreKit': {asset:{
     Tag:{ALIAS:1,SECRET:2,RETURN_TYPE:3,ACCESSIBILITY:4,CONFLICT_RESOLUTION:5},
@@ -436,6 +437,32 @@ async function test(name, action) {
       assert.deepEqual(LibraryStore.loadChapters(book).map((chapter) => chapter.content), ['正文-1', '正文-2', '正文-3']);
       const content = fs.readFileSync(book.originalFilePath, 'utf8');
       assert.equal((content.match(/第1章/g) ?? []).length, 1);
+    });
+
+    await test('same site with a second work URL never overwrites its namesake', async ({service,context,result})=>{
+      const a=await service.downloadToLibrary(result);
+      const backup=fs.readFileSync(a.chapterFilePath);
+      const second={...result,url:result.url+'?edition=2'};
+      const b=await service.downloadToLibrary(second);
+      assert.notEqual(b.id,a.id);
+      assert.equal(LibraryStore.load(context).books.length,2);
+      assert.deepEqual(fs.readFileSync(a.chapterFilePath),backup);
+      assert.equal(b.origin.url,second.url);
+    });
+
+    await test('resuming retains the text options chosen at the start',async({service,context,result})=>{
+      const {NovelReading}=load(path.join(data,'NovelReading'));
+      const settings=new NovelReading(context);
+      const opts=settings.settings();
+      opts.removeAds=false;
+      settings.save(opts);
+      scenario.failSecond=true;
+      await rejected(()=>service.downloadToLibrary(result),/下载失败/);
+      opts.removeAds=true;settings.save(opts);
+      scenario.failSecond=false;
+      const book=await service.downloadToLibrary(result);
+      assert.equal(JSON.parse(book.downloadPreferences).removeAds,false);
+      assert.equal(settings.settings().removeAds,true);
     });
 
     await test('safe updates append only new chapters and preserve user metadata', async ({service,context,result})=>{

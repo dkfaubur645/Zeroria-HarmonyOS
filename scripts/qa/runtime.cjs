@@ -41,6 +41,7 @@ const kits={
     TextEncoder:class{ encodeInto(s){return new TextEncoder().encode(s)} },
     Base64Helper:class{ decodeSync(s){return Buffer.from(s,'base64')} encodeToStringSync(b){return Buffer.from(b).toString('base64')} },
     generateRandomUUID:()=>crypto.randomUUID()}},
+  '@kit.LocalizationKit': { i18n:{} },
   '@kit.CryptoArchitectureKit':{cryptoFramework:{
     createMd:alg=>{const md=crypto.createHash(alg);return {updateSync:v=>md.update(v.data),digestSync:()=>({data:md.digest()})}},
     createAsyKeyGenerator:()=>({convertKeySync:({data})=>({pubKey:crypto.createPublicKey({key:data,type:'spki',format:'der'})})}),

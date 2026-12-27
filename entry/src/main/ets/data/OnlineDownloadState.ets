@@ -36,6 +36,9 @@ export class OnlineDownloadState {
     target.totalChapters = source.totalChapters;
     target.availableChapters = source.availableChapters;
     target.downloadKey = source.downloadKey;
+    target.downloadPreferences = source.downloadPreferences;
+    target.downloadSourceVersion = source.downloadSourceVersion;
+    target.missingPictures = source.missingPictures;
     target.downloadComplete = source.downloadComplete;
     target.downloadRevision = source.downloadRevision;
     target.syncContentHash = source.syncContentHash;

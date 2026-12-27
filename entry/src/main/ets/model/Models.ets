@@ -52,6 +52,9 @@ export class BookRecord {
   coverPath?:string
   origin?: OnlineBookResult;
   downloadKey: string = '';
+  downloadPreferences?: string;
+  downloadSourceVersion?: number;
+  missingPictures?: number;
   downloadComplete: boolean = true;
   availableChapters: number = 0;
   downloadRevision: number = 0;

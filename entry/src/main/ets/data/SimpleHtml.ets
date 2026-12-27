@@ -4,6 +4,8 @@ export class HtmlNode {
   children: Array<HtmlNode> = new Array<HtmlNode>();
   parent: HtmlNode | undefined = undefined;
   textValue: string = '';
+  // Text following the closing tag belongs to its parent, in document order.
+  tail: string = '';
   baseUrl: string = '';
 
   constructor(tag: string = '', parent?: HtmlNode) {
@@ -26,6 +28,7 @@ export class HtmlNode {
         const block = child.tag === 'p' || child.tag === 'div' || child.tag === 'li' || child.tag === 'dd';
         output += `${output.length > 0 ? (block ? '\n' : ' ') : ''}${childText}${block ? '\n' : ''}`;
       }
+      output += child.tail;
     });
     return SimpleHtml.cleanText(output);
   }
@@ -40,6 +43,8 @@ export class HtmlNode {
     }
     const index = this.parent.children.indexOf(this);
     if (index >= 0) {
+      if (index > 0) this.parent.children[index - 1].tail += this.tail;
+      else this.parent.textValue += this.tail;
       this.parent.children.splice(index, 1);
     }
   }
@@ -106,7 +111,8 @@ export class SimpleHtml {
       const clean = SimpleHtml.decodeEntities(token);
       if (clean.trim().length > 0) {
         const parent = stack[stack.length - 1];
-        parent.textValue += `${parent.textValue.length > 0 ? ' ' : ''}${clean}`;
+        if (parent.children.length) parent.children[parent.children.length - 1].tail += clean;
+        else parent.textValue += clean;
       }
     });
     return root;
