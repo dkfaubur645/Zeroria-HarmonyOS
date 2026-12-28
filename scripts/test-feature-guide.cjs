@@ -13,7 +13,7 @@ const {OnboardingManager:G}=load('data/OnboardingManager');
 const {FeatureGuide:F}=load('data/FeatureGuide');
 const file=path.resolve(__dirname,'../entry/src/main/ets/pages/Index.ets');
 const src=fs.readFileSync(file,'utf8');
-const logic=src.slice(src.indexOf('  private dismissGuide():'),src.indexOf('  private clearAvatar():'));
+const logic=src.slice(src.indexOf('  private leaveLesson():'),src.indexOf('  private clearAvatar():'));
 assert.ok(logic.includes('advanceOnboarding'));
 const {outputText}=ts.transpileModule('class Host {\n'+logic+'\n}\nreturn Host;',{
   compilerOptions:{target:ts.ScriptTarget.ES2021,module:ts.ModuleKind.CommonJS}
@@ -22,6 +22,7 @@ const Host=vm.compileFunction(outputText,['FeatureGuide','OnboardingManager'],{f
 function host(hasBook=false) {
   return Object.assign(new Host(),{
     page:'shelf',appInForeground:true,context:()=>ctx,getUIContext:()=>({getPromptAction:()=>({showToast:()=>{}})}),isComicBook:()=>true,stopAutoCloud:()=>{},
+    openLesson(step){ this.lesson=true; this.page='reader'; this.presentGuide(step); },
     scheduleCloud:()=>{},syncOnboardingContext:()=>{},closeUtility:()=>{},hasReadableTextBook:()=>hasBook
   });
 }
@@ -35,17 +36,22 @@ function visit(h){
 }
 const main=F.ITEMS.filter(item=>item.topic!=='comic').map(item=>item.id);
 const comic=F.ITEMS.filter(item=>item.topic==='comic').map(item=>item.id);
-assert.ok(main.length>=8&&comic.length>=3);
+assert.ok(main.length>=8);
+assert.deepEqual(comic,['ADD_BARS','ADD_PAGES','ADD_MODE','ADD_COMIC_SETTINGS','ADD_THUMBS']);
+const targetIds=F.ITEMS.filter(x=>x.topic==='comic').map(x=>x.target);
+assert.deepEqual(targetIds,['guide_comic_center','guide_comic_slider','guide_comic_mode','guide_comic_settings','guide_comic_contents']);
 assert.equal(new Set(main.concat(comic)).size,main.length+comic.length);
 db.clear();
 const fresh=host();
 fresh.presentGuide(G.resume(ctx,false)??F.pending(ctx));
 const seen=visit(fresh);
 assert.deepEqual(seen.slice(0,19),G.STEPS.slice(0,19).map(step=>step.id));
-assert.equal(seen[19],'EMPTY');assert.deepEqual(seen.slice(20),main);
+assert.deepEqual(seen.slice(19,23),['MENU','CATALOG','BOOKMARK','SETTINGS']);
+assert.deepEqual(seen.slice(23),main);assert.equal(fresh.readerSessionStartedAt,0);assert.equal(fresh.page,'shelf');
 assert.equal(F.pending(ctx),undefined);
+assert.equal(G.deferredReader(ctx),undefined);
+fresh.replayOnboarding('reader');assert.equal(fresh.lesson,true);
 assert.equal(G.deferredReader(ctx).id,'MENU');
-fresh.page='reader';
 fresh.presentGuide(G.deferredReader(ctx));
 assert.equal(fresh.readerSessionStartedAt,0);
 fresh.advanceOnboarding();
@@ -58,7 +64,7 @@ resumed.presentGuide(G.deferredReader(ctx));
 assert.deepEqual(visit(resumed),['CATALOG','BOOKMARK','SETTINGS']);
 assert.equal(G.deferredReader(ctx),undefined);
 assert.ok(resumed.readerSessionStartedAt>0);
-console.log('OK fresh continuous introduction + eight additions, defer until reading and restart within the reader guide');
+console.log('OK fresh continuous introduction + new features, standalone lesson and restart within the reader guide');
 for(const version of [0,1,2]){
   db.clear();db.set('tutorialVersion',version);db.set('tutorialStep','');db.set('readerOpened',true);
   const old=host(true);

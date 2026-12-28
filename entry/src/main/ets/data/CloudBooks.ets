@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { fileIo as fs } from '@kit.CoreFileKit';
+import { fileIo as fs, hash } from '@kit.CoreFileKit';
 import { zlib } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { BookRecord, BookmarkRecord, ChapterRecord, LibrarySnapshot, NoteRecord, TextPosition } from '../model/Models';
@@ -192,6 +192,7 @@ export class CloudBooks {
         r.pageIndex = m.paragraphIndex;
         r.pageStartOffset = Math.max(0,m.textStartOffset);
         r.noteText = m.noteText;
+        r.replyTo = m.replyTo;
         r.selectedText = m.selectedText;
         r.color = parseInt('66' + m.color.slice(-6),16) || 0x66ffe08a;
         r.createdAt = m.createdAt;
@@ -202,11 +203,14 @@ export class CloudBooks {
     return d;
   }
 
-  async publish(book: BookRecord, data: CloudData, known?: CloudContent): Promise<void> {
+  async publish(book: BookRecord, data: CloudData, known?: CloudContent,
+    legacyUpload?: (hash: string, file: string) => Promise<void>): Promise<void> {
     const c = data.content;
     if (!c || c.publicComic) return;
     if (c.contentHash && c.contentHash === known?.contentHash) {
-      await this.transport.object(c.contentHash);
+      const verified = this.context.cacheDir + '/' + LibraryStore.unique('verify') + '.zip';
+      try { await this.transport.downloadArchive(c.contentHash,verified); }
+      finally { LibraryStore.deleteRecursively(verified); }
       return;
     }
     let file = '';
@@ -227,12 +231,11 @@ export class CloudBooks {
         file = (await this.archive.createArchive(book)).path;
       }
       const size = fs.statSync(file).size;
-      if (size > 104857600) throw new Error('本机当前支持不超过 100 MiB 的同步对象');
-      const bytes = this.archive.readBytes(file);
-      c.contentHash = DataCodec.hash(bytes);
-      data.size = bytes.length;
+      c.contentHash = (await hash.hash(file,'sha256')).toLowerCase();
+      data.size = size;
       CloudBooks.validate(book.syncId,data);
-      await this.transport.putObject(c.contentHash,bytes);
+      if (legacyUpload) await legacyUpload(c.contentHash,file);
+      else await this.transport.uploadArchive(c.contentHash,file);
       book.syncContentHash = c.contentHash;
       if (data.archive) book.cloudPages = undefined;
     } finally {
@@ -240,13 +243,11 @@ export class CloudBooks {
     }
   }
 
-  private async images(book: BookRecord, c: CloudContent, bytes: Uint8Array): Promise<void> {
+  private async images(book: BookRecord, c: CloudContent, archive: string): Promise<void> {
     const root = LibraryStore.generation(this.context,book.id);
-    const archive = root + '/pages.zip';
     const stage = root + '/unpack';
     try {
       const count = c.archivePages ?? 0;
-      this.archive.writeBytes(archive,bytes);
       const sizes = new Map<string,number>();
       const names = ArchiveGuard.check(archive,ComicArchive.MAX_TOTAL,5000,sizes,ComicArchive.MAX_PAGE);
       if (names.length !== count) throw new Error('漫画页数与云端清单不符');
@@ -279,7 +280,6 @@ export class CloudBooks {
       book.cloudPages = count;
       book.syncContentHash = c.contentHash;
       LibraryStore.deleteRecursively(stage);
-      fs.unlinkSync(archive);
     } catch (error) {
       LibraryStore.deleteRecursively(root);
       throw new Error((error as Error).message || '漫画文件读取失败，保留本机副本');
@@ -397,6 +397,7 @@ export class CloudBooks {
         item.textEndOffset = item.textStartOffset + item.selectedText.length;
         item.color = '#' + ((r.color ?? 0x66ffe08a) >>> 0).toString(16).padStart(8,'0').slice(-6);
         item.noteText = r.noteText ?? '';
+        item.replyTo = r.replyTo;
         item.createdAt = r.createdAt;
         item.updatedAt = r.updatedAt;
         s.notes.push(item);
@@ -440,18 +441,21 @@ export class CloudBooks {
         if (existing && !existing.subscription) throw new Error('书籍类型发生变化，请核对版本');
         CloudBooks.online(book,c,c.publicComic);
       } else if (!existing || existing.syncContentHash !== c.contentHash || !fs.accessSync(existing.chapterFilePath)) {
-        const bytes = await this.transport.object(c.contentHash);
         if (existing?.subscription) throw new Error('书籍类型发生变化，请核对版本');
-        if (data.archive) await this.images(book,c,bytes);
-        else {
-          const remote = new SyncBook();
-          remote.syncId = id;
-          remote.totalChapters = c.totalChapters;
-          remote.fileType = c.fileType;
-          remote.contentHash = c.contentHash;
-          await this.archive.unpack(book,remote,bytes,legacy);
-          book.fileType = c.fileType;
-        }
+        const file = this.context.cacheDir + '/' + LibraryStore.unique('cloud-book') + '.zip';
+        try {
+          await this.transport.downloadArchive(c.contentHash,file);
+          if (data.archive) await this.images(book,c,file);
+          else {
+            const remote = new SyncBook();
+            remote.syncId = id;
+            remote.totalChapters = c.totalChapters;
+            remote.fileType = c.fileType;
+            remote.contentHash = c.contentHash;
+            await this.archive.unpackFile(book,remote,file,legacy);
+            book.fileType = c.fileType;
+          }
+        } finally { LibraryStore.deleteRecursively(file); }
       }
       if (existing && (s.notes.some((n: NoteRecord): boolean => n.bookId === book.id && n.chapterIndex >= book.totalChapters) ||
         s.bookmarks.some((m: BookmarkRecord): boolean => m.bookId === book.id && m.chapterIndex >= book.totalChapters))) {

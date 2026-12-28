@@ -91,12 +91,16 @@ test('native selection updates app state and initial index restores the active p
 });
 
 test('both pages retain camera and gesture safe areas and scrollable navigation clearance', () => {
-  const shelf = source.split('private BookshelfContent() {')[1].split('private ShelfPage() {')[0];
+  const shelf = source.split('private BookshelfContent() {')[1].split('private shelfOption(')[0];
   const home = source.split('private HomePage() {')[1].split('private HomeStat(')[0];
   assert.match(shelf, /GridItem\(\) \{\s*Column\(\)\.height\(100\)/);
   assert.match(shelf, /\.contentEndOffset\(100\)/);
-  assert.match(home, /\.padding\(\{ top: 24, bottom: 106 \}\)/);
-  assert.equal((source.match(/\.safeAreaPadding\(\{ top: 8 \}\)/g) || []).length, 2);
+  // The tab owns the top inset. Its scrolling child must not add another status-bar height.
+  assert.match(home, /\.padding\(\{ top: 0, bottom: 106 \}\)/);
+  assert.match(source, /this\.HomePage\(\)\s*\}\s*\.width\('100%'\)\s*\.height\('100%'\)\s*\.padding\(\{ left: 16, right: 16 \}\)\s*\.safeAreaPadding\(\{ top: 8 \}\)/);
+  assert.match(shelf, /this\.ShelfHeader\(\)\s*Column\(\)/);
+  assert.match(shelf, /this\.shelfTop\(\) \}\.width\('100%'\)\.padding\(\{bottom:106\}\)/);
+  assert.doesNotMatch(shelf, /expandSafeArea/);
   assert.match(source, /\.safeAreaPadding\(\{ bottom: 8 \}\)/);
   assert.match(source, /barBottomMargin: 12/);
 });

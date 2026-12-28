@@ -1,3 +1,6 @@
+import { LegacyComics } from './LegacyComics';
+import { OldBook } from './CloudLegacy';
+import { ArchiveTransfer } from './ArchiveTransfer';
 import { CloudIdentity } from './CloudIdentity';
 import { DataCodec } from './DataCodec';
 import { OnlineBookExporter } from './OnlineBookExporter';
@@ -90,6 +93,7 @@ class SyncBookmark {
 }
 
 class SyncNote {
+  replyTo?: string;
   syncId: string = '';
   bookSyncId: string = '';
   chapterIndex: number = 0;
@@ -117,7 +121,7 @@ class SyncReadingEvent {
   createdAt: number = 0;
 }
 
-class SyncTombstone {
+export class SyncTombstone {
   type: string = '';
   syncId: string = '';
   deletedAt: number = 0;
@@ -129,6 +133,7 @@ export class SyncManifest {
   updatedAt: number = 0;
   profile: SyncProfile = new SyncProfile();
   readerSettings: SyncReaderSettings = new SyncReaderSettings();
+  localArchives?: OldBook[];
   books: Array<SyncBook> = new Array<SyncBook>();
   bookmarks: Array<SyncBookmark> = new Array<SyncBookmark>();
   notes: Array<SyncNote> = new Array<SyncNote>();
@@ -157,7 +162,69 @@ export class ArchiveResult {
 
 export type WebDavProgress = (message: string, percent: number) => void;
 
+export class LegacyProgress {
+  local: BookRecord;
+  remote: SyncBook;
+  choice: string = '';
+  constructor(local: BookRecord, remote: SyncBook) {
+    this.local = local;
+    this.remote = remote;
+  }
+
+  static pairs(s: LibrarySnapshot, remote: SyncManifest): LegacyProgress[] {
+    const result: LegacyProgress[] = [];
+    const localIds = new Set<string>(s.books.map((b): string => b.syncId));
+    const ids = new Set<string>(remote.books.map((r): string => r.syncId));
+    const local = new Map<string,BookRecord | undefined>();
+    const candidates = new Map<string,SyncBook | undefined>();
+    const gone = new Set<string>();
+    for (const t of remote.tombstones) if (t.type === 'book') gone.add(t.syncId);
+    for (const t of s.syncTombstones) if (!t.account && t.type === 'book') gone.add(t.syncId);
+    for (const b of s.books) {
+      if (!b.syncId || ids.has(b.syncId) || gone.has(b.syncId) || b.subscription || !b.downloadComplete ||
+        !/^(online-)?(epub|txt)$/.test(b.fileType)) continue;
+      const title = b.title.trim();
+      if (title) local.set(title,local.has(title) ? undefined : b);
+    }
+    for (const r of remote.books) {
+      if (!r.syncId || localIds.has(r.syncId) || gone.has(r.syncId) || !r.totalChapters ||
+        !/^(online-)?(epub|txt)$/.test(r.fileType)) continue;
+      const title = r.title.trim();
+      if (local.get(title)) candidates.set(title,candidates.has(title) ? undefined : r);
+    }
+    for (const pair of candidates) {
+      const b = local.get(pair[0]);
+      if (b && pair[1]) result.push(new LegacyProgress(b,pair[1]));
+    }
+    return result;
+  }
+
+  apply(s: LibrarySnapshot): void {
+    if (this.choice === 'separate') return;
+    const local = s.books.find((b): boolean => b.syncId === this.local.syncId);
+    const remote = s.books.find((b): boolean => b.syncId === this.remote.syncId);
+    if (!local || !remote || !['local','remote'].includes(this.choice)) throw new Error('请重新确认同名书进度');
+    const source = this.choice === 'remote' ? remote : local;
+    const target = this.choice === 'remote' ? local : remote;
+    const chapter = source.currentChapterIndex;
+    if (!Number.isInteger(chapter) || chapter < 0 || chapter >= target.totalChapters) {
+      throw new Error('同名书目录不同，无法对齐进度。请重新预览并选择分开保留');
+    }
+    target.currentChapterIndex = chapter;
+    target.currentPageIndex = source.currentPageIndex;
+    target.scrollOffset = source.scrollOffset;
+    target.position = new TextPosition();
+    target.position.offset = source.position?.offset ?? 0;
+    target.finishedAt = source.finishedAt;
+    target.syncUpdatedAt = Math.max(Date.now(),target.syncUpdatedAt+1);
+    target.updatedAt = target.syncUpdatedAt;
+  }
+}
+
+
 export class LegacyReview {
+  conflicts: LegacyProgress[] = [];
+  comics: string = '';
   account: string = '';
   digest: string = '';
   revision: number = 0;
@@ -172,6 +239,43 @@ export class LegacyReview {
 export class WebDavClient {
   private config: WebDavConfig;
   private authorization: string;
+  private archive: ArchiveTransfer = new ArchiveTransfer();
+
+  cancelTransfer(): void { this.archive.cancel(); }
+
+  async stream(path:string,file:string,write:boolean): Promise<number> {
+    return this.archive.transfer(this.urlFor(path),this.authorization,file,write);
+  }
+
+  async fetchArchive(digest:string, file:string): Promise<boolean> {
+    if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error('书籍摘要无效');
+    this.archive.check();
+    const pending = file + '.' + LibraryStore.unique('incoming');
+    try {
+      const status = await this.stream(SYNC_ROOT+'objects/'+digest+'.zip',pending,false);
+      this.archive.check();
+      if (status === 404) return false;
+      if (status !== 200) throw new Error('正文读取失败， HTTP ' + status);
+      await ArchiveTransfer.verify(pending,digest);
+      this.archive.check();
+      fs.renameSync(pending,file);
+      return true;
+    } finally { LibraryStore.deleteRecursively(pending); }
+  }
+
+  async publishArchive(digest:string, file:string): Promise<void> {
+    await ArchiveTransfer.verify(file,digest);
+    const checkFile = file + '.verify-' + LibraryStore.unique('read');
+    try {
+      if (await this.fetchArchive(digest,checkFile)) return;
+      this.archive.check();
+      try {
+        const code = await this.stream(SYNC_ROOT+'objects/'+digest+'.zip',file,true);
+        if ((code < 200 || code >= 300) && code !== 412 && code !== 409) throw new Error('正文上传失败');
+      } catch (_) { this.archive.check(); }
+      if (!await this.fetchArchive(digest,checkFile)) throw new Error('上传回读失败，未发布清单');
+    } finally { LibraryStore.deleteRecursively(checkFile); }
+  }
 
   constructor(config: WebDavConfig) {
     this.config = config;
@@ -384,6 +488,16 @@ export class WebDavSyncService {
     return config;
   }
 
+  disconnect(): void {
+    // Invalidate automatic work before removing the saved login. A migrated
+    // plaintext file must not silently reconnect after a subsequent launch.
+    const path = this.configPath();
+    PrivateStore.remove('v2.active');
+    if (fs.accessSync(path)) fs.unlinkSync(path);
+    PrivateStore.remove('dav');
+    if (PrivateStore.get('dav') || CloudIdentity.active()) throw new Error('断开未完成，请重试');
+  }
+
   saveConfig(config: WebDavConfig): void {
     config.url = config.url.trim();
     config.username = config.username.trim();
@@ -405,20 +519,26 @@ export class WebDavSyncService {
     review.account = CloudIdentity.account(config);
     review.revision = local.revision;
     review.digest = bytes ? DataCodec.hash(bytes) : '';
+    const other = await client.get(LegacyComics.PATH);
+    review.comics = other ? DataCodec.hash(other) : '';
+    const comics = new LegacyComics();
     if (!bytes) {
-      review.summary = '远端还没有旧版书架。将上传本机所有可同步小说、书签、笔记、个人资料、时长和阅读设置。';
+      comics.read(new SyncManifest(),other);
+      review.summary = '远端还没有旧版书架。将上传本机所有可同步小说、EPUB 漫画、书签、笔记、个人资料、时长和阅读设置。' + comics.describe(local);
       return review;
     }
     const remote = JSON.parse(DataCodec.json(bytes,16777216)) as SyncManifest;
     if (remote.schema !== 1 || !Array.isArray(remote.books)) throw new Error('云端清单格式不受支持');
     this.normalizeManifest(remote);
+    comics.read(remote,other);
+    review.conflicts = LegacyProgress.pairs(local,remote);
     const add = remote.books.filter((x: SyncBook): boolean =>
       !local.books.some((b: BookRecord): boolean => b.syncId === x.syncId)).length;
     const removes = remote.tombstones.filter((x: SyncTombstone): boolean =>
       x.type === 'book' && local.books.some((b: BookRecord): boolean => b.syncId === x.syncId &&
         b.syncUpdatedAt <= x.deletedAt)).length;
     review.summary = '本机 ' + local.books.length + ' 本，云端 ' + remote.books.length + ' 本。预计新增 ' + add +
-      ' 本，移至恢复区 ' + removes + ' 本。将双向同步小说、书签、笔记、个人资料、时长和阅读设置，自动保留本机恢复点。';
+      ' 本，移至恢复区 ' + removes + ' 本。将双向同步小说、EPUB 漫画、书签、笔记、个人资料、时长和阅读设置，自动保留本机恢复点。' + comics.describe(local);
     return review;
   }
 
@@ -436,6 +556,11 @@ export class WebDavSyncService {
     const etag = await client.etag(MANIFEST_PATH);
     const remoteBytes = await client.get(MANIFEST_PATH);
     review.assertCurrent(config,remoteBytes,LibraryStore.load(this.context).revision);
+    const comics = new LegacyComics();
+    const comicTag = await client.etag(LegacyComics.PATH);
+    const prior = await client.get(LegacyComics.PATH);
+    if ((prior ? DataCodec.hash(prior) : '') !== review.comics) throw new Error('漫画清单已变化，请重新预览');
+    if (prior && !comicTag) throw new Error('服务器未提供漫画版本标识，已停止同步');
     let remote = new SyncManifest();
     if (remoteBytes !== undefined && remoteBytes.length > 0) {
       remote = JSON.parse(DataCodec.json(remoteBytes,16777216)) as SyncManifest;
@@ -444,6 +569,7 @@ export class WebDavSyncService {
       }
       this.normalizeManifest(remote);
     }
+    comics.read(remote,prior);
     if (remoteBytes && !etag) throw new Error('服务器未提供版本标识，为避免覆盖已停止同步');
     if (remoteBytes && !remoteBytes.length) throw new Error('云端清单为空，已停止同步');
     await client.ensureDirectory(`${SYNC_ROOT}objects/`);
@@ -452,20 +578,31 @@ export class WebDavSyncService {
     await client.ensureDirectory(`${SYNC_ROOT}history/`);
     let snapshot = LibraryStore.load(this.context);
     review.assertCurrent(config,remoteBytes,snapshot.revision);
+    comics.checkLocal(snapshot);
+    const choices = LegacyProgress.pairs(snapshot,remote);
+    for (const pair of choices) {
+      pair.choice = review.conflicts.find((c): boolean => c.local.syncId === pair.local.syncId &&
+        c.remote.syncId === pair.remote.syncId)?.choice ?? '';
+      if (!['local','remote','separate'].includes(pair.choice)) throw new Error('请先选择同名书进度');
+    }
     const checkpoint = LibraryStore.checkpoint(this.context, 'sync', snapshot.revision);
     this.prepareLocal(snapshot, remote.updatedAt === 0);
     this.progress(progress, '合并服务器数据', 18);
     await this.mergeRemote(snapshot, remote, client, progress);
+    for (const pair of choices) pair.apply(snapshot);
+    await comics.merge(this.context,client,snapshot,remote);
     this.progress(progress, '准备并上传书籍', 52);
     const manifest = await this.buildManifest(snapshot, remote, client, progress);
     this.onlyLegacy(config);
     if (snapshot.revision !== LibraryStore.load(this.context).revision) throw new Error('同步期间书库发生变化，请重试');
+    const comicOutput = comics.prepare(manifest);
     const output = new util.TextEncoder().encodeInto(JSON.stringify(manifest));
     if (output.length > 16777216) throw new Error('旧版清单超过 16 MiB，已停止发布');
     if (remoteBytes !== undefined) {
       await client.putAtomic(`${SYNC_ROOT}history/previous-manifest.json`, remoteBytes);
     }
     this.progress(progress, '发布同步清单', 92);
+    await comics.publish(client,comicTag,comicOutput);
     await client.putAtomic(MANIFEST_PATH, output, etag || '*');
     const published = await client.get(MANIFEST_PATH);
     if (!published || !DataCodec.equal(output,published)) throw new Error('云端回读与上传清单不同，已保留本机版本，请重新预览');
@@ -520,11 +657,14 @@ export class WebDavSyncService {
     }
     for (let index = 0; index < manifest.books.length; index++) {
       const remote = manifest.books[index];
-      if (!/^(online-)?(txt|epub)$/.test(remote.fileType)) continue;
+      if (!/^((online-)?(txt|epub)|epub-comic)$/.test(remote.fileType)) continue;
       if (this.isDeleted(snapshot, 'book', remote.syncId, remote.updatedAt)) {
         continue;
       }
       let local = snapshot.books.find((book: BookRecord): boolean => book.syncId === remote.syncId);
+      if (local && (!this.legacyBook(local) || (local.fileType === 'epub-comic') !== (remote.fileType === 'epub-comic'))) {
+        throw new Error('云端书籍类型已变化，保留本机版本');
+      }
       if (local === undefined) {
         this.progress(progress, `恢复书籍 ${remote.title}`, 20 + Math.min(28, index * 28 / Math.max(1, manifest.books.length)));
         local = await this.restoreRemoteBook(remote, client);
@@ -595,11 +735,7 @@ export class WebDavSyncService {
       if (!/^[0-9a-f]{64}$/i.test(book.syncContentHash) || !(await client.exists(`${SYNC_ROOT}objects/${book.syncContentHash}.zip`))) {
         const archive = await this.createArchive(book);
         try {
-          const object = SYNC_ROOT + 'objects/' + archive.sha256 + '.zip';
-          const prior = await client.get(object);
-          if (!prior) await client.putAtomic(object,this.readBytes(archive.path),'*');
-          const check = prior ?? await client.get(object);
-          if (!check || DataCodec.hash(check) !== archive.sha256) throw new Error('上传的正文回读校验失败，未发布清单');
+          await client.publishArchive(archive.sha256,archive.path);
           book.syncContentHash = archive.sha256;
         } finally { LibraryStore.deleteRecursively(archive.path); }
       }
@@ -730,23 +866,30 @@ export class WebDavSyncService {
 
   private async replaceBookPayload(book: BookRecord, remote: SyncBook, client: WebDavClient): Promise<void> {
     if (!/^[a-f0-9]{64}$/i.test(remote.contentHash)) throw new Error('云端正文摘要无效');
-    const bytes = await client.get(`${SYNC_ROOT}objects/${remote.contentHash}.zip`);
-    if (bytes === undefined) {
-      throw new Error(`服务器缺少书籍文件：${remote.title}`);
-    }
-    await this.unpack(book,remote,bytes,true);
+    const file = this.context.cacheDir + '/' + LibraryStore.unique('legacy') + '.zip';
+    try {
+      if (!await client.fetchArchive(remote.contentHash.toLowerCase(),file)) throw new Error('服务器缺少书籍文件');
+      await this.unpackFile(book,remote,file,true);
+    } finally { LibraryStore.deleteRecursively(file); }
   }
 
   async unpack(book: BookRecord, remote: SyncBook, bytes: Uint8Array, legacy: boolean = false): Promise<void> {
-    if (bytes.length > 104857600 || DataCodec.hash(bytes) !== remote.contentHash.toLowerCase()) {
+    const file = this.context.cacheDir + '/' + LibraryStore.unique('restore') + '.zip';
+    if (bytes.length > ArchiveTransfer.LIMIT || DataCodec.hash(bytes) !== remote.contentHash.toLowerCase()) {
       throw new Error('正文过大或文件摘要不匹配');
     }
+    try {
+      this.writeBytes(file,bytes);
+      await this.unpackFile(book,remote,file,legacy);
+    } finally { LibraryStore.deleteRecursively(file); }
+  }
+
+  async unpackFile(book: BookRecord, remote: SyncBook, zipPath: string, legacy: boolean = false): Promise<void> {
+    await ArchiveTransfer.verify(zipPath,remote.contentHash.toLowerCase());
     const dir = this.context.cacheDir + '/restore-' + WebDavSyncService.uuid();
-    const zipPath = dir + '.zip';
     const generation = LibraryStore.generation(this.context,book.id);
     LibraryStore.ensureDirectory(dir);
     try {
-      this.writeBytes(zipPath,bytes);
       const sizes = new Map<string, number>();
       const entries = ArchiveGuard.check(zipPath,536870912,60000,sizes,104857600);
       let expanded = 0;
@@ -821,7 +964,6 @@ export class WebDavSyncService {
       LibraryStore.deleteRecursively(generation);
       throw new Error((err as Error).message || '书籍包校验失败，已保留原书');
     } finally {
-      LibraryStore.deleteRecursively(zipPath);
       LibraryStore.deleteRecursively(dir);
     }
   }
@@ -873,11 +1015,11 @@ export class WebDavSyncService {
     snapshot.syncTombstones.forEach((item: SyncTombstoneRecord): void => {
       if (item.account) return;
       if (item.type === 'book') {
-        const removedBooks = snapshot.books.filter((book: BookRecord): boolean => this.legacyBook(book) && book.syncId === item.syncId &&
+        const removedBooks = snapshot.books.filter((book: BookRecord): boolean => (this.legacyBook(book) || LegacyComics.eligible(book)) && book.syncId === item.syncId &&
           book.syncUpdatedAt <= item.deletedAt);
         const removedIds = removedBooks.map((book: BookRecord): string => book.id);
         // Files remain reachable from the recovery index until explicit cleanup.
-        snapshot.books = snapshot.books.filter((book: BookRecord): boolean => !this.legacyBook(book) || book.syncId !== item.syncId ||
+        snapshot.books = snapshot.books.filter((book: BookRecord): boolean => !(this.legacyBook(book) || LegacyComics.eligible(book)) || book.syncId !== item.syncId ||
           book.syncUpdatedAt > item.deletedAt);
         snapshot.bookmarks = snapshot.bookmarks.filter((bookmark: BookmarkRecord): boolean =>
           removedIds.indexOf(bookmark.bookId) < 0);
@@ -942,6 +1084,7 @@ export class WebDavSyncService {
       local.paragraphIndex = 0;
       local.selectedText = remote.selectedText;
       local.noteText = remote.noteText;
+      local.replyTo = remote.replyTo;
       local.color = this.androidColorToHex(remote.color);
       local.createdAt = remote.createdAt;
       local.updatedAt = remote.updatedAt;
@@ -1056,7 +1199,7 @@ export class WebDavSyncService {
   }
 
   private legacyBook(book: BookRecord): boolean {
-    return !book.subscription && /^(online-)?(txt|epub)$/.test(book.fileType.toLowerCase());
+    return !book.subscription && /^((online-)?(txt|epub)|epub-comic)$/.test(book.fileType.toLowerCase());
   }
 
   private bookToSync(book: BookRecord): SyncBook {
@@ -1102,6 +1245,7 @@ export class WebDavSyncService {
     item.pageStartOffset = Math.max(0, note.textStartOffset);
     item.selectedText = note.selectedText;
     item.noteText = note.noteText;
+    item.replyTo = note.replyTo;
     item.color = this.hexToAndroidColor(note.color);
     const chapters = LibraryStore.loadChapters(book);
     if (note.chapterIndex >= 0 && note.chapterIndex < chapters.length) {

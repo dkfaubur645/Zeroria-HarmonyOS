@@ -1,3 +1,4 @@
+import { ReaderNotes } from './ReaderNotes';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs, picker, hash } from '@kit.CoreFileKit';
 import { BookRecord, LibrarySnapshot, ChapterRecord, NoteRecord, BookmarkRecord, ParsedBook } from '../model/Models';
@@ -28,7 +29,7 @@ export class LocalFiles {
     notes.forEach((n: NoteRecord): void => {
       lines.push('## ' + (chapters[n.chapterIndex]?.title ?? '第 ' + (n.chapterIndex + 1) + ' 章'), '');
       if (n.selectedText) lines.push('> ' + n.selectedText.replace(/\n/g, '\n> '), '');
-      if (n.noteText) lines.push(n.noteText, '');
+      if (n.noteText) lines.push(ReaderNotes.display(n.noteText), '');
     });
     if (marks.length) lines.push('## 书签','');
     marks.forEach((n: BookmarkRecord): void => {

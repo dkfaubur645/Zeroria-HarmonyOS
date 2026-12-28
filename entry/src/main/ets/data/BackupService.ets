@@ -18,13 +18,23 @@ import {
 import { LibraryStore } from './LibraryStore';
 import { OnlineDownloadManager } from './OnlineDownloadManager';
 
+class AndroidBookInfo {
+  title: string = '';
+  bookmarks?: Object[];
+  notes?: Object[];
+}
+class AndroidBackupInfo {
+  books: AndroidBookInfo[] = [];
+}
 export class BackupPreview {
+  android: string = '';
   document: BackupDocument = new BackupDocument();
   conflicts: number = 0;
   missing: number = 0;
   revision: number = 0;
 
   summary(): string {
+    if (this.android) return this.android;
     return '共 ' + this.document.books.length + ' 本，冲突 ' + this.conflicts + ' 本，缺正文或图片 ' +
       this.missing + ' 本将跳过。备份含章节、书签和笔记，不含原文件、漫画图片和账号。';
   }
@@ -105,7 +115,19 @@ export class BackupService {
     if (document.schema || document.kind) throw new Error('这是 WebDAV 同步数据，请使用云端书架');
     if (document.version === 2 || (document.books.length > 0 && document.books[0] && !document.books[0].book &&
       !document.books[0].chapters)) {
-      throw new Error('Android 书架备份只含资料和阅读记录，缺少正文和图片。请使用 WebDAV 同步');
+      const flat = (JSON.parse(text) as AndroidBackupInfo).books;
+      if (document.version !== 2 || !flat.length || flat.some((b):boolean => !b || typeof b.title !== 'string' ||
+        (b.notes !== undefined && !Array.isArray(b.notes)) ||
+        (b.bookmarks !== undefined && !Array.isArray(b.bookmarks)))) throw new Error('Android 书架备份为空或版本过旧');
+      const preview = new BackupPreview();
+      preview.revision = snapshot.revision;
+      preview.missing = flat.length;
+      const notes = flat.reduce((total:number,b):number => total + (b.notes?.length ?? 0),0);
+      const marks = flat.reduce((total:number,b):number => total + (b.bookmarks?.length ?? 0),0);
+      preview.android = 'Android 书架备份中有 ' + flat.length + ' 本书、' + marks + ' 个书签和 ' + notes +
+        ' 条笔记。\n' + flat.slice(0,3).map((b):string => '《' + b.title.slice(0,40) + '》').join('、') +
+        (flat.length > 3 ? '等' : '') + '\n不含正文与图片，不能直接恢复。请在安卓端通过 WebDAV 上传原书和笔记，或导入原文件。已有书可在文件管理中重新关联。';
+      return preview;
     }
     if (document.version !== 1) throw new Error('暂不支持此备份版本');
     const result = new BackupPreview();
@@ -218,6 +240,7 @@ export class BackupService {
   }
 
   static restore(context: common.UIAbilityContext, plan: BackupPreview, mode: string, settings: boolean = false): number {
+    if (plan.android) throw new Error('该备份仅供预览，未写入书架');
     if (OnlineDownloadManager.shared().isRunning()) throw new Error('请先暂停下载');
     const base = LibraryStore.load(context);
     if (base.revision !== plan.revision) throw new Error('当前书库已变化，请重新预览');
@@ -411,6 +434,7 @@ export class BackupService {
     note.paragraphIndex = source.paragraphIndex;
     note.selectedText = source.selectedText;
     note.noteText = source.noteText;
+    note.replyTo = source.replyTo;
     note.color = source.color;
     note.textStartOffset = source.textStartOffset;
     note.textEndOffset = source.textEndOffset;

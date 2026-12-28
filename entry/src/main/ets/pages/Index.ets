@@ -1,3 +1,9 @@
+import { InkDialog } from '../components/InkDialog';
+import { AvatarFiles } from '../data/AvatarFiles';
+import { AvatarCrop } from '../components/AvatarCrop';
+import { ImportLog, ImportLine } from '../data/ImportLog';
+import { ReaderNotes, NoteThread } from '../data/ReaderNotes';
+import { KeyCode } from '@kit.InputKit';
 // SPDX-License-Identifier: AGPL-3.0-only
 // Source attribution and brand notices under section 7(c), (e) are in NOTICE.
 import { InkTheme } from '../data/InkTheme';
@@ -8,7 +14,7 @@ import { PlatformAccountsSheet } from '../components/PlatformAccounts';
 import { LocalFiles } from '../data/LocalFiles';
 import { ChapterSplitMode, TxtParser } from '../parser/TxtParser';
 import { TextAnchors } from '../data/TextAnchors';
-import { InstalledBuild } from '../data/HarmonyReleases';
+import { HarmonyReleases, InstalledBuild } from '../data/HarmonyReleases';
 import { DataCodec } from '../data/DataCodec';
 import { InkIcon } from '../components/InkIcon';
 import { InkTool, InkRow, JacketArt } from '../components/InkControls';
@@ -19,10 +25,12 @@ import { NovelDownloads, discoverySheet } from '../components/NovelDownloads';
 import { NovelOptions } from '../components/NovelOptions';
 import { ShelfSwitch } from '../components/ShelfSwitch';
 import { SourceManager } from '../components/SourceManager';
+import { ComicSource } from '../comic/Comics';
 import { ShelfService } from '../data/ShelfService';
 import { ComicSpace, ComicStorage } from '../data/ComicStorage';
 import { ComicDisplay } from '../data/ComicDisplay';
-import { ComicPreferences } from '../components/ComicPreferences';
+import { ComicBars } from '../components/OnlineComicReader';
+import { ComicPreferences, comicChoice, COMIC_MODES } from '../components/ComicPreferences';
 import { ComicReader } from '../components/ComicReader';
 import { OnboardingOverlay } from '../components/OnboardingOverlay';
 import { BlockedShelf } from '../components/BlockedShelf';
@@ -112,6 +120,8 @@ struct Index {
   @State private noteEditorVisible: boolean = false;
   @State private noteParagraphIndex: number = -1;
   @State private editingNoteId: string = '';
+  @State private replyId: string = '';
+  @State private openThreads: string[] = [];
   @State private noteDraft: string = '';
   @State private importing: boolean = false;
   @State private plazaLevel: number = 0
@@ -228,8 +238,13 @@ struct Index {
       this.groupDraft = '';
       this.editingGroup = '';
       this.openUtility('groups');
+    } else if (action === 'upload' && this.selectedIds.length) {
+      const ids = this.selectedIds.slice();
+      this.openUtility('webdav');
+      if (this.selectedCloud && this.webDavUrl.trim()) this.cloudShelf('',ids);
+      else this.webDavStatus = '请先连接并启用云端书架，再选择要上传的书。';
     } else if (action === 'batch' && this.selectedIds.length) {
-      this.getUIContext().showAlertDialog({
+      InkDialog.show(this.getUIContext(),{
         title: '管理所选的 ' + this.selectedIds.length + ' 本书',
         message: '移入恢复区仅影响本机书架，文件仍可找回。',
         buttons: [{ value: '批量置顶', action: (): void => this.batchChange('pin') },
@@ -288,7 +303,7 @@ struct Index {
   }
 
   private editGroup(group: ShelfGroup): void {
-    this.getUIContext().showAlertDialog({ title: group.name, message: '解散分组会保留全部书籍及原有分类。', buttons: [
+    InkDialog.show(this.getUIContext(),{ title: group.name, message: '解散分组会保留全部书籍及原有分类。', buttons: [
       { value: '重命名', action: (): void => { this.groupDraft = group.name; this.editingGroup = group.id; } },
       { value: group.pinnedAt ? '取消置顶' : '置顶', action: (): void => {
         group.pinnedAt = group.pinnedAt ? 0 : Date.now();
@@ -385,7 +400,7 @@ struct Index {
       const preview = LocalFiles.preview(this.context(), this.selectedBookId, this.splitMode, this.splitKeyword);
       const summary = '共 ' + preview.chapters.length + ' 章\n' +
         preview.chapters.slice(0, 4).map((c: ChapterRecord): string => c.title.slice(0, 32)).join('\n');
-      this.getUIContext().showAlertDialog({
+      InkDialog.show(this.getUIContext(),{
         title: '预览新目录',
         message: summary + (preview.uncertain ? '\n有 ' + preview.uncertain +
           ' 处位置无法唯一匹配。继续会保留原章节序号并创建恢复点。' : '\n将迁移阅读进度和批注，并保留原文件。'),
@@ -469,6 +484,7 @@ struct Index {
   @State private shelfInput: string = '';
   @State private hideResume: boolean = false;
   @State private comicColumns: number = 3;
+  @StorageLink('readerVolume') private readerVolume: boolean = false;
   @StorageLink('readerFollowSystem') private readerFollowSystem: boolean = false;
   @State private revealPassword: boolean = false;
   @State private localDavHelp: boolean = false;
@@ -732,6 +748,7 @@ struct Index {
   private pageTouchStartedAt: number = 0;
   private readerSessionStartedAt: number = 0;
   private nextBoundary: number = 0;
+  @State private pageList:boolean = false;
   private catalogScroller: Scroller = new Scroller();
   private advancing: boolean = false;
   private pendingScrollToBottom: boolean = false;
@@ -755,6 +772,13 @@ struct Index {
   private lastCloudCheck: number = 0;
   @State private selectedCloud: boolean = false;
 
+  @StorageLink('networkRestoredAt') @Watch('networkRestored') private networkAt: number = 0;
+
+  private networkRestored(): void {
+    // Re-evaluate account, user consent, Wi-Fi and device state after reconnection.
+    if (!this.autoSession) this.scheduleCloud();
+  }
+
   private scheduleCloud(): void {
     clearTimeout(this.cloudTimer);
     if (this.libraryBlocked || !this.cloudVisible || !this.appInForeground || this.page !== 'shelf' || this.mainTab !== 'shelf' || this.utilityPage ||
@@ -766,6 +790,7 @@ struct Index {
     if (this.libraryBlocked || !this.cloudVisible || !this.appInForeground || this.page !== 'shelf' || this.mainTab !== 'shelf' || this.utilityPage ||
       this.webDavBusy || this.selecting || this.onboardingVisible || CloudSession.running() ||
       Date.now() - this.lastCloudCheck < 5000) return;
+    const started = Date.now();
     try {
       const active = CloudIdentity.active();
       if (!active || !CloudIdentity.chosen(active)) return;
@@ -784,6 +809,7 @@ struct Index {
         this.reloadLibrary();
       }
       this.autoSession = undefined;
+      if (this.networkAt > started) this.scheduleCloud();
     }
   }
 
@@ -836,7 +862,7 @@ struct Index {
       this.getUIContext().getPromptAction().showToast({message:'已开始追加新章节'})
     }else this.getUIContext().getPromptAction().showToast({message:'请等待当前下载完成'})
   }
-  aboutToDisappear():void {clearInterval(this.updateTimer); this.cloudVisible = false; this.stopAutoCloud();}
+  aboutToDisappear():void { this.releaseClient.cancel();clearInterval(this.updateTimer); this.cloudVisible = false; this.stopAutoCloud();}
   @Builder
   private updateSheet(){
     Column({space:18}){
@@ -860,7 +886,9 @@ struct Index {
     this.curl=this.db.getSync('curl',false) as boolean
     this.fanqieWebEnabled = FanqieWeb.enabled(this.context());
     this.colorIndex = this.db.getSync('theme',0) as number
+    this.readerVolume = this.db.getSync('readerVolume',false) as boolean
     this.readerFollowSystem = this.db.getSync('readerFollowSystem',false) as boolean
+    this.clearedAt = this.db.getSync('recentClearedAt',0) as number
     this.profileChecklist = this.db.getSync('showChecklist',true) as boolean
     this.hideClassicHelp = this.db.getSync('hideClassicHelp',false) as boolean
     this.hideResume = this.db.getSync('comicHideResume',false) as boolean
@@ -870,14 +898,39 @@ struct Index {
     AppStorage.setOrCreate<number>('readerTint',this.colorIndex)
     this.updateNavigationMaterial();
     this.startLibrary();
+    if (!this.libraryBlocked && !this.onboardingVisible) this.checkWhenIdle();
+  }
+
+  private releaseClient: HarmonyReleases = new HarmonyReleases();
+
+  private async checkWhenIdle(): Promise<void> {
+    const db = this.db;
+    if (!db || !db.getSync('releaseAuto',false) || Date.now() - Number(db.getSync('releaseCheckedAt',0)) < 86400000) return;
+    db.putSync('releaseCheckedAt',Date.now());
+    try {
+      await db.flush();
+      const result = await this.releaseClient.check(InstalledBuild.read());
+      if (!result.newer || result.version === db.getSync('releaseSkip','') || !db.getSync('releaseAuto',false) ||
+        this.onboardingVisible || !this.appInForeground || !this.cloudVisible || this.page !== 'shelf' ||
+        this.utilityPage || this.moreMenuVisible || this.importing) return;
+      InkDialog.show(this.getUIContext(),{title:'发现鸿蒙新版 ' + result.version,message:result.help,buttons:[
+        {value:'稍后',action:()=>{}},
+        {value:'忽略此版本',action:()=>{ db.putSync('releaseSkip',result.version); db.flush().catch(()=>{}); }},
+        {value:'查看详情',action:()=>this.openUtility('versions')}
+      ]});
+    } catch (_) { /* Manual checks stay available offline. */ }
   }
 
   private startLibrary(): void {
     if (!this.reloadLibrary()) return;
     this.libraryBlocked = false;
     const pendingGuide = OnboardingManager.resume(this.context(),this.snapshot.books.length > 0) ??
-      FeatureGuide.pending(this.context());
+      OnboardingManager.deferredReader(this.context()) ?? FeatureGuide.pending(this.context());
     this.onOpenLocalBookRequested();
+    if (this.page === 'shelf' && pendingGuide?.isReader && pendingGuide.tab === 'reader') {
+      this.openLesson(pendingGuide);
+      return;
+    }
     if (this.page === 'shelf' && pendingGuide) {
       this.onboardingStep = pendingGuide;
       this.onboardingVisible = true;
@@ -951,8 +1004,36 @@ struct Index {
     return book !== undefined && OnlineDownloadState.incomplete(book) && this.chapters.length < book.totalChapters;
   }
 
+  private finishReading(): void {
+    const b = this.currentBook();
+    if (!b || this.page !== 'reader' || this.isComicBook() || !ReaderNotes.complete(b) ||
+      this.chapters.length < b.totalChapters || this.chapterIndex + 1 !== b.totalChapters) return;
+    this.recordReadingElapsed();
+    const notes = this.snapshot.notes.filter((n):boolean => n.bookId === b.id).length;
+    const marks = this.snapshot.bookmarks.filter((m):boolean => m.bookId === b.id).length;
+    InkDialog.show(this.getUIContext(),{
+      title:'读完《' + b.title + '》',
+      message:'共 ' + b.totalChapters + ' 章 · ' + marks + ' 个书签 · ' + notes + ' 条笔记\n' +
+        (b.finishedAt ? '读完于 ' + this.localDateKey(b.finishedAt) : '确认后会在书架标记为已读完，保留当前阅读位置。'),
+      primaryButton:{value:'继续阅读',action:()=>{}},
+      secondaryButton:{value:b.finishedAt ? '返回书架' : '标记读完',action:()=>{
+        if (this.currentBookId !== b.id || !ReaderNotes.complete(b)) return;
+        if (!b.finishedAt) {
+          b.finishedAt = Date.now();
+          b.updatedAt = b.finishedAt;
+          b.syncUpdatedAt = b.finishedAt;
+          if (!this.saveAndRefresh()) return;
+        }
+        this.closeReader();
+      }}
+    });
+  }
+
   private showPendingChapter(): void {
-    if (!this.pendingChapters()) return;
+    if (!this.pendingChapters()) {
+      this.finishReading();
+      return;
+    }
     this.getUIContext().getPromptAction().showToast({ message: OnlineDownloadManager.shared().isDownloading(this.currentBookId) ?
       '下一章还在下载，请稍候再翻页' : '后续章节尚未下载，请到在线搜书选择原书源和格式继续下载' });
     this.onDownloadedChaptersChanged();
@@ -1149,6 +1230,7 @@ struct Index {
       this.db?.flush();
       try { this.loadWebDavConfig(); } catch (error) { this.webDavStatus = ErrorText.from(error as BusinessError); }
     }
+    if (page === 'imports') this.imports = ImportLog.list(this.context());
     this.utilityPage = page;
     this.utilityProgress = 0;
     this.panelScale = 0.04;
@@ -1161,6 +1243,7 @@ struct Index {
   }
 
   private closeUtility(): void {
+    if (this.utilityPage === 'cropAvatar') this.discardPortrait();
     if (this.utilityPage === 'background') {
       this.snapshot.bookshelfBackgroundOpacity = this.backgroundOpacity;
       this.saveView();
@@ -1256,9 +1339,30 @@ struct Index {
     }
   }
 
+  @State private savedDav: boolean = false;
+
+  private disconnectDav(): void {
+    if (this.webDavBusy || CloudSession.running()) return;
+    InkDialog.show(this.getUIContext(),{
+      title:'断开本机 WebDAV？',message:'停止此设备自动同步并清除本机保存的账号和密码。书架、云端文件、其他设备和历史记录均会保留。',
+      primaryButton:{value:'取消',action:()=>{}},
+      secondaryButton:{value:'断开连接',fontColor:$r('app.color.ui_text_error'),action:()=>{
+        if (this.webDavBusy || CloudSession.running()) return;
+        this.stopAutoCloud();
+        try {
+          new WebDavSyncService(this.context()).disconnect();
+          this.loadWebDavConfig();
+          this.webDavStatus='本机已断开，云端内容未改动';
+          this.revealPassword=false;
+        } catch (_) { this.webDavStatus='断开失败，请检查设备解锁状态后重试'; }
+      }}
+    });
+  }
+
   private loadWebDavConfig(): void {
     const config = new WebDavSyncService(this.context()).loadConfig();
     this.selectedCloud = this.cloudChosen(config);
+    this.savedDav = !!config.url;
     this.webDavUrl = config.url;
     this.webDavUsername = config.username;
     this.webDavPassword = config.password;
@@ -1278,7 +1382,7 @@ struct Index {
     return this.cloudChosen(draft);
   }
 
-  private async cloudShelf(localTitle:string = ''): Promise<void> {
+  private async cloudShelf(localTitle:string = '',localIds:string[] = []): Promise<void> {
     try {
       const config = this.webDavConfig();
       CloudIdentity.base(config);
@@ -1289,10 +1393,11 @@ struct Index {
         try {
           await service.test(config);
           service.saveConfig(config);
+          this.savedDav = true;
         } finally { this.webDavBusy = false; }
       }
       this.selectedCloud = this.cloudChosen(config);
-      await this.getUIContext().getRouter().pushUrl({url:'pages/CloudShelf',params:{localTitle:localTitle}});
+      await this.getUIContext().getRouter().pushUrl({url:'pages/CloudShelf',params:{localTitle:localTitle,localIds:localIds}});
     } catch (e) { this.webDavStatus = '打开失败，请检查地址、用户名和应用密码'; }
   }
 
@@ -1315,6 +1420,7 @@ struct Index {
       const service = new WebDavSyncService(this.context());
       const config = this.webDavConfig();
       service.saveConfig(config);
+          this.savedDav = true;
       this.selectedCloud = this.cloudChosen(config);
       this.webDavStatus = '配置已保存';
       this.getUIContext().getPromptAction().showToast({ message: 'WebDAV 配置已保存' });
@@ -1342,6 +1448,29 @@ struct Index {
     }
   }
 
+  private decideLegacy(review: LegacyReview, index: number): void {
+    if (index >= review.conflicts.length) {
+      this.syncWebDav(review);
+      return;
+    }
+    const pair = review.conflicts[index];
+    const choose = (value: string): void => {
+      pair.choice = value;
+      this.decideLegacy(review,index + 1);
+    };
+    InkDialog.show(this.getUIContext(),{
+      title: '同名书进度 · ' + (index + 1) + ' / ' + review.conflicts.length,
+      message: '《' + pair.local.title + '》有两个版本。两本正文都会保留。选择一端可让两本使用相同进度。\n本机 ' +
+        pair.local.author + ' · 第 ' + (pair.local.currentChapterIndex+1) + ' 章，共 ' + pair.local.totalChapters +
+        ' 章\n云端 ' + pair.remote.author + ' · 第 ' + (pair.remote.currentChapterIndex+1) + ' 章，共 ' +
+        pair.remote.totalChapters + ' 章。目录不同时建议分开保留。',
+      buttons: [{value:'分开保留',action:():void => choose('separate')},
+        {value:'用本机进度',action:():void => choose('local')},
+        {value:'用云端进度',action:():void => choose('remote')}],
+      cancel: ():void => { this.webDavStatus = '已取消'; }
+    });
+  }
+
   private async syncWebDav(review?: LegacyReview): Promise<void> {
     if (this.webDavBusy) {
       return;
@@ -1354,9 +1483,9 @@ struct Index {
       if (!review) {
         const preview = await service.preview(config);
         this.webDavStatus = '等待确认';
-        this.getUIContext().showAlertDialog({ title: '旧版全量同步', message: preview.summary,
+        InkDialog.show(this.getUIContext(),{ title: '旧版全量同步', message: preview.summary,
           primaryButton: { value: '取消', action: (): void => { this.webDavStatus = '已取消'; } },
-          secondaryButton: { value: '继续同步', action: (): void => { this.syncWebDav(preview); } }
+          secondaryButton: { value: '继续同步', action: (): void => { this.decideLegacy(preview,0); } }
         });
         return;
       }
@@ -1385,7 +1514,7 @@ struct Index {
   }
 
   private confirmClearReadingStats(): void {
-    this.getUIContext().showAlertDialog({
+    InkDialog.show(this.getUIContext(),{
       title: '清除阅读统计',
       message: '将清除累计阅读时长和连续阅读记录，书籍进度不会改变。',
       primaryButton: { value: '取消', action: () => {} },
@@ -1614,6 +1743,46 @@ struct Index {
     return this.snapshot.avatarPath.length > 0 && fs.accessSync(this.snapshot.avatarPath);
   }
 
+  @State private avatarDraft: string = '';
+
+  private discardPortrait(): void {
+    if (this.avatarDraft.startsWith(this.context().cacheDir + '/portrait-draft-')) {
+      try { if (fs.accessSync(this.avatarDraft)) fs.unlinkSync(this.avatarDraft); } catch (_) {}
+    }
+    this.avatarDraft = '';
+  }
+
+  private async acceptPortrait(file: string): Promise<void> {
+    try {
+      const digest = await hash.hash(file,'sha256');
+      if (this.utilityPage !== 'cropAvatar') return;
+      this.snapshot.avatarPath = file;
+      this.snapshot.avatarHash = digest.toLowerCase();
+      this.snapshot.avatarUpdatedAt = Date.now();
+      if (!this.saveView()) return;
+      this.closeUtility();
+      this.getUIContext().getPromptAction().showToast({message:'头像已更新'});
+    } catch (_) { this.getUIContext().getPromptAction().showToast({message:'保存头像失败'}); }
+  }
+
+  private oldPortraits(): void {
+    try {
+      const paths = AvatarFiles.unused(this.context());
+      if (!paths.length) {
+        this.getUIContext().getPromptAction().showToast({message:'没有可清理的旧头像'});
+        return;
+      }
+      InkDialog.show(this.getUIContext(),{title:'清理 ' + paths.length + ' 张旧头像？',
+        message:'只清理本机不再使用的头像副本。当前头像、恢复点中的头像和相册原图都会保留。',
+        primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'清理',action:()=>{
+          try {
+            const count = AvatarFiles.clear(this.context(),paths);
+            this.getUIContext().getPromptAction().showToast({message:'已清理 ' + count + ' 张旧头像'});
+          } catch (_) { this.getUIContext().getPromptAction().showToast({message:'无法确认引用状态，请检查恢复点'}); }
+        }}});
+    } catch (_) { this.getUIContext().getPromptAction().showToast({message:'无法确认引用状态，请检查恢复点'}); }
+  }
+
   private async pickAvatar(): Promise<void> {
     try {
       const options = new picker.DocumentSelectOptions();
@@ -1625,13 +1794,11 @@ struct Index {
         return;
       }
       const uri = uris[0];
-      const avatarDir = `${this.context().filesDir}/avatars`;
-      LibraryStore.ensureDirectory(avatarDir);
-      const extMatch = /\.(png|jpe?g|webp)(?:[?#]|$)/i.exec(uri);
-      const ext = extMatch === null ? 'img' : extMatch[1].toLowerCase();
-      const targetPath = `${avatarDir}/avatar_${Date.now()}.${ext}`;
+      this.discardPortrait();
+      const targetPath = this.context().cacheDir + '/' + LibraryStore.unique('portrait-draft');
       const source = fs.openSync(uri, fs.OpenMode.READ_ONLY);
       try {
+        if (fs.statSync(source.fd).size > 16777216) throw new Error('请选择 16 MB 以内的头像');
         const dest = fs.openSync(targetPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
         try {
           fs.copyFileSync(source.fd, dest.fd);
@@ -1647,13 +1814,8 @@ struct Index {
         this.getUIContext().getPromptAction().showToast({ message: '头像图片无效或超过 16 MB' });
         return;
       }
-      const digest = await hash.hash(targetPath, 'sha256');
-      this.snapshot.avatarPath = targetPath;
-      this.snapshot.avatarHash = digest;
-      this.snapshot.avatarUpdatedAt = Date.now();
-      // Older snapshots can still refer to the previous avatar.
-      if (!this.saveView()) return;
-      this.getUIContext().getPromptAction().showToast({ message: '头像已更新' });
+      this.avatarDraft = targetPath;
+      this.openUtility('cropAvatar');
     } catch (error) {
       this.getUIContext().getPromptAction().showToast({ message: `选择头像失败：${ErrorText.from(error as BusinessError)}` });
     }
@@ -1662,6 +1824,47 @@ struct Index {
   private hasReadableTextBook(): boolean {
     return this.snapshot.books.some((book: BookRecord): boolean => !ShelfService.comic(book));
   }
+
+  private lesson: boolean = false;
+
+  private openLesson(step: OnboardingStepInfo): void {
+    const bytes = this.context().resourceManager.getRawFileContentSync('classics.json');
+    const data = (JSON.parse(DataCodec.json(bytes,65536)) as Record<string,string>[])[0];
+    if (data?.title !== '赤壁赋' || !data.body) throw new Error('内置教程未找到');
+    this.stopAutoCloud();
+    this.lesson = true;
+    this.utilityPage = '';
+    this.currentBookId = '';
+    this.chapters = [new ChapterRecord(data.title,data.body)];
+    this.chapterIndex = 0;
+    this.readerPageIndex = 0;
+    this.nextBoundary = 0;
+    this.pagedTextControllers.clear();
+    this.paragraphTextControllers.clear();
+    this.visibleParagraphs.clear();
+    this.rebuildReaderPages(0);
+    this.readerSessionStartedAt = 0;
+    this.readerControlsVisible = true;
+    this.readerControlsProgress = 1;
+    this.readerProgress = 1;
+    this.showCatalog = false;
+    this.showSettings = false;
+    this.page = 'reader';
+    this.presentGuide(step);
+  }
+
+  private leaveLesson(): void {
+    if (!this.lesson) return;
+    this.lesson = false;
+    this.page = 'shelf';
+    this.chapters = [];
+    this.currentBookId = '';
+    this.readerSessionStartedAt = 0;
+    this.readerControlsVisible = false;
+    this.readerControlsProgress = 0;
+    this.stopAutoCloud();
+  }
+
 
   private syncOnboardingContext(step: OnboardingStepInfo): void {
     if (step.tab === 'shelf' || step.tab === 'discover' || step.tab === 'plaza' || step.tab === 'home') {
@@ -1678,6 +1881,7 @@ struct Index {
   }
 
   private dismissGuide(): void {
+    this.leaveLesson();
     this.onboardingVisible = false;
     this.onboardingDeferredReader = false;
     if (this.page === 'reader' && this.appInForeground) this.readerSessionStartedAt = Date.now();
@@ -1686,6 +1890,7 @@ struct Index {
 
   private presentGuide(step?: OnboardingStepInfo): void {
     if (!step) { this.dismissGuide(); return; }
+    if (this.lesson && step.tab !== 'reader') this.leaveLesson();
     this.stopAutoCloud();
     this.onboardingStep = step;
     this.onboardingDeferredReader = step.isReader;
@@ -1698,7 +1903,11 @@ struct Index {
     if (this.comicGuideChecked || this.onboardingVisible || this.page !== 'reader' || !this.isComicBook()) return;
     this.comicGuideChecked = true;
     const step = FeatureGuide.pending(this.context(),true);
-    if (step) this.presentGuide(step);
+    if (step) {
+      this.readerControlsVisible = true;
+      this.readerControlsProgress = 1;
+      this.presentGuide(step);
+    }
   }
 
   private advanceOnboarding(): void {
@@ -1707,13 +1916,17 @@ struct Index {
       this.presentGuide(FeatureGuide.move(this.context(),id,1));
       return;
     }
-    const transition = OnboardingManager.nextTransition(id,this.hasReadableTextBook(),this.onboardingDeferredReader);
+    const transition = OnboardingManager.nextTransition(id,true,this.onboardingDeferredReader);
     const next = OnboardingManager.findStep(transition.nextStepId);
     // Persist the cursor for restart, but do not close the overlay between reader steps.
     OnboardingManager.save(this.context(),transition.nextStepId,!!next?.isReader);
     if (next?.isReader && this.page !== 'reader') {
+      this.openLesson(next);
+      return;
+    }
+    if (!next && id === 'SETTINGS') {
+      this.leaveLesson();
       this.presentGuide(FeatureGuide.pending(this.context()));
-      if (!this.onboardingVisible) this.getUIContext().getPromptAction().showToast({message:'打开文字书时将继续阅读引导'});
       return;
     }
     this.presentGuide(next);
@@ -1746,7 +1959,11 @@ struct Index {
     const context = this.context();
     if (topic === 'comic' || topic === 'reader') {
       if (topic === 'comic') FeatureGuide.replay(context,'comic');
-      else OnboardingManager.save(context,'MENU',true);
+      else {
+        OnboardingManager.save(context,'MENU',true);
+        const start = OnboardingManager.deferredReader(context);
+        if (start) { this.openLesson(start); return; }
+      }
       this.closeUtility();
       this.getUIContext().getPromptAction().showToast({message: topic === 'comic' ? '再次打开漫画时显示阅读引导' : '再次打开文字书时显示阅读引导'});
       return;
@@ -1836,7 +2053,12 @@ struct Index {
       if (this.readerReadMode === 1) {
         this.moveTextTo(scrollOffset);
       }
-      this.openNoteEditor(paragraphIndex, note);
+      if (note.noteText) {
+        const group = ReaderNotes.group(this.notesAt(paragraphIndex)).find((thread):boolean =>
+          thread.parent.id === note.id || thread.replies.some((item):boolean => item.id === note.id));
+        this.openThreads = group ? [group.parent.id] : [];
+        this.openNoteEditor(paragraphIndex);
+      } else this.openNoteEditor(paragraphIndex, note);
     }, 280);
     this.persistProgress();
   }
@@ -1940,11 +2162,11 @@ struct Index {
       const copy = (): void => resolve('copy');
       const skip = (): void => resolve('skip');
       if (count > 1) {
-        this.getUIContext().showAlertDialog({ title: '发现多本同名书', message: '《' + title + '》有多个同名版本，无法自动判定。',
+        InkDialog.show(this.getUIContext(),{ title: '发现多本同名书', message: '《' + title + '》有多个同名版本，无法自动判定。',
           primaryButton: { value: '跳过', action: skip }, secondaryButton: { value: '另存一本', action: copy }, cancel: skip });
         return;
       }
-      this.getUIContext().showAlertDialog({
+      InkDialog.show(this.getUIContext(),{
         title: '发现同名书',
         message: '《' + title + '》与书架上的一本书同名同作者。替换前将自动保留恢复点。',
         cancel: skip,
@@ -1954,13 +2176,77 @@ struct Index {
     });
   }
 
+  @State private imports: ImportLine[] = [];
+  @State private clearedAt: number = 0;
+
+  private clearLocalLog(history: boolean): void {
+    InkDialog.show(this.getUIContext(),{
+      title:history ? '清空本机最近阅读？' : '清空导入记录？',
+      message:history ? '仅隐藏足迹和最近阅读列表中的旧记录。书架进度、批注、累计时长和云端记录不变。' :
+        '只清除本机导入历史。原件、已导入的书籍和阅读进度都会保留。',
+      primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'清空',action:()=>{
+        try {
+          if (history) {
+            this.clearedAt = Date.now();
+            this.db?.putSync('recentClearedAt',this.clearedAt);
+            this.db?.flush();
+          } else {
+            ImportLog.save(this.context(),[]);
+            this.imports = [];
+          }
+        } catch (_) { this.getUIContext().getPromptAction().showToast({message:'记录未能清空'}); }
+      }}
+    });
+  }
+
+  private retryImport(row: ImportLine): void {
+    InkDialog.show(this.getUIContext(),{title:'重新选择' + (row.folder ? '文件夹' : '文件'),
+      message:'请重新选择「' + row.name + '」。未保存原文件的访问权限，同名时仍可选择保留两本。',
+      primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'重新选择',action:()=>this.pickBooks(row.folder)}});
+  }
+
+  @Builder
+  private importHistory() {
+    Button('查看现有书籍的入架时间').width('100%').height(44).fontSize(14)
+      .fontColor(this.accent()).backgroundColor(InkTheme.soft(this.colorIndex)).onClick(() => this.openUtility('added'))
+    if (!this.imports.length) {
+      Text('还没有导入记录').width('100%').textAlign(TextAlign.Center)
+        .fontColor($r('app.color.ui_text_muted')).padding(32)
+    } else {
+      List({space:8}) {
+        ForEach(this.imports,(row:ImportLine) => {
+          ListItem() {
+            Column({space:6}) {
+              Text(row.name).width('100%').maxLines(2).fontSize(16).fontWeight(FontWeight.Bold)
+                .fontColor($r('app.color.ui_text_primary')).textOverflow({overflow:TextOverflow.Ellipsis})
+              Text(this.localDateKey(row.at) + ' · ' + row.status + (row.error ? ' · ' + row.error : ''))
+                .width('100%').fontSize(14).lineHeight(21)
+                .fontColor(row.error ? $r('app.color.ui_text_error') : $r('app.color.ui_text_secondary'))
+              if (row.error || row.status === '跳过') {
+                Button('重新导入').height(42).fontSize(14).fontColor(this.accent()).backgroundColor(InkTheme.soft(this.colorIndex))
+                  .onClick(() => this.retryImport(row))
+              } else if (this.snapshot.books.some((b:BookRecord):boolean => b.id === row.book)) {
+                Button('文件管理').height(42).fontSize(14).backgroundColor(InkTheme.soft(this.colorIndex)).fontColor(this.accent())
+                  .onClick(() => { this.selectedBookId = row.book; this.fileActions(); })
+              }
+            }.width('100%').padding(14).alignItems(HorizontalAlign.Start)
+              .backgroundColor($r('app.color.ui_surface')).borderRadius(16)
+          }
+        },(row:ImportLine):string => row.id)
+      }.width('100%').constraintSize({maxHeight:'62%'})
+      Button('清空导入记录').fontColor($r('app.color.ui_text_error')).backgroundColor(Color.Transparent)
+        .height(48).width('100%').onClick(() => this.clearLocalLog(false))
+    }
+  }
+
+
   private importBooks(): void {
     if (this.importing) return;
     if (!this.comics) {
       this.pickBooks(false);
       return;
     }
-    this.getUIContext().showAlertDialog({
+    InkDialog.show(this.getUIContext(),{
       title: '导入本地漫画', message: '可选择 CBZ、ZIP、EPUB 或按自然顺序读取图片文件夹。导入只创建应用副本。',
       buttons: [
         { value: '选择文件', action: (): void => { this.pickBooks(false); } },
@@ -1996,6 +2282,7 @@ struct Index {
       }
     } finally {
       this.importing = false;
+      if (this.utilityPage === 'imports') this.imports = ImportLog.list(this.context());
     }
   }
 
@@ -2034,8 +2321,8 @@ struct Index {
     this.readerProgress = 0;
     this.showCatalog = false;
     this.showSettings = false;
-    this.readerControlsVisible = false;
-    this.readerControlsProgress = 0;
+    this.readerControlsVisible = this.isComicBook();
+    this.readerControlsProgress = this.readerControlsVisible ? 1 : 0;
     this.closeReaderSelection();
     this.readerSessionStartedAt = Date.now();
     setTimeout(() => {
@@ -2068,6 +2355,7 @@ struct Index {
   }
 
   private currentBook(): BookRecord | undefined {
+    if (this.lesson) return undefined;
     return this.snapshot.books.find((book: BookRecord) => book.id === this.currentBookId);
   }
 
@@ -2779,6 +3067,7 @@ struct Index {
   }
 
   private persistProgress(): void {
+    if (this.lesson) return;
     const book = this.currentBook();
     if (book === undefined) {
       return;
@@ -2795,7 +3084,7 @@ struct Index {
   }
 
   private recordReadingElapsed(): void {
-    if (this.readerSessionStartedAt <= 0) {
+    if (this.lesson || this.readerSessionStartedAt <= 0) {
       return;
     }
     const now = Date.now();
@@ -2902,6 +3191,10 @@ struct Index {
   }
 
   private toggleFinished(book: BookRecord): void {
+    if (!book.finishedAt && !ReaderNotes.complete(book)) {
+      this.getUIContext().getPromptAction().showToast({message:'请在下载完成后标记读完'});
+      return;
+    }
     book.finishedAt = book.finishedAt > 0 ? 0 : Date.now();
     book.updatedAt = Date.now();
     book.syncUpdatedAt = book.updatedAt;
@@ -2924,7 +3217,13 @@ struct Index {
   private async restoreBackup(): Promise<void> {
     try {
       const plan = await BackupService.preview(this.context());
-      this.getUIContext().showAlertDialog({
+      if (plan.android) {
+        InkDialog.show(this.getUIContext(),{title:'备份预览 · 仅含书架信息',message:plan.summary(),
+          primaryButton:{value:'关闭',action:()=>{}},
+          secondaryButton:{value:'打开 WebDAV',action:()=>this.openUtility('webdav')}});
+        return;
+      }
+      InkDialog.show(this.getUIContext(),{
         title: '恢复前确认',
         message: plan.summary() + ' 恢复前会保留当前书库。仅能替换标识一致的书籍。',
         buttons: [
@@ -2949,7 +3248,7 @@ struct Index {
         this.getUIContext().getPromptAction().showToast({ message: '已恢复 ' + count + ' 本书' });
       } catch (error) { this.getUIContext().getPromptAction().showToast({ message: ErrorText.from(error as BusinessError) }); }
     };
-    this.getUIContext().showAlertDialog({
+    InkDialog.show(this.getUIContext(),{
       title: mode === 'replace' ? '确认替换匹配的书籍' : '选择恢复范围',
       message: '是否同时恢复备份中的排版、昵称和阅读时长？选择同时恢复会覆盖本机对应设置与统计。',
       buttons: [{ value: '取消', action: (): void => {} },
@@ -2970,7 +3269,7 @@ struct Index {
       selected: 0,
       onAccept: (v: TextPickerResult): void => {
         const name = names[v.index as number];
-        this.getUIContext().showAlertDialog({
+        InkDialog.show(this.getUIContext(),{
           title: '恢复到此时的本机书库？',
           message: '会先保留当前状态。不会修改云端，请核对书库后再手动同步。',
           primaryButton: { value: '取消', action: (): void => {} },
@@ -3155,7 +3454,7 @@ struct Index {
   }
 
   private removeBook(book: BookRecord): void {
-    this.getUIContext().showAlertDialog({
+    InkDialog.show(this.getUIContext(),{
       title: '移除书籍',
       message: `确定从书架移除《${book.title}》吗？进度和笔记将随书移入本机恢复区。`,
       primaryButton: {
@@ -3198,7 +3497,7 @@ struct Index {
     if (book.finishedAt > 0) {
       return 100;
     }
-    return Math.min(99, Math.floor(book.currentChapterIndex * 100 / book.totalChapters));
+    return Math.min(99, Math.round(Math.max(0,book.currentChapterIndex) * 100 / book.totalChapters));
   }
 
   private notesAt(paragraphIndex: number): Array<NoteRecord> {
@@ -3208,9 +3507,10 @@ struct Index {
 
   private openNoteEditor(paragraphIndex: number, existing: NoteRecord | undefined = undefined,
     selectionStart: number = -1, selectionEnd: number = -1, selectedText: string = ''): void {
+    this.replyId = '';
     this.noteParagraphIndex = paragraphIndex;
     this.editingNoteId = existing === undefined ? '' : existing.id;
-    this.noteDraft = existing === undefined ? '' : existing.noteText;
+    this.noteDraft = existing === undefined ? '' : ReaderNotes.body(existing.noteText);
     this.noteSelectionStart = existing === undefined ? selectionStart : existing.textStartOffset;
     this.noteSelectionEnd = existing === undefined ? selectionEnd : existing.textEndOffset;
     this.noteSelectedText = existing === undefined ? selectedText : existing.selectedText;
@@ -3234,18 +3534,25 @@ struct Index {
     }
     const existing = this.snapshot.notes.find((note: NoteRecord) => note.id === this.editingNoteId);
     if (existing !== undefined) {
-      existing.noteText = content;
+      existing.noteText = ReaderNotes.encode(ReaderNotes.parent(existing.noteText),content);
       existing.paragraphIndex = this.noteParagraphIndex;
       existing.updatedAt = Date.now();
     } else {
       const paragraphs = this.paragraphs();
       const note = new NoteRecord();
-      note.id = `${Date.now()}_${this.noteParagraphIndex}`;
+      note.id = LibraryStore.unique('note');
       note.bookId = this.currentBookId;
       note.chapterIndex = this.chapterIndex;
       note.paragraphIndex = this.noteParagraphIndex;
       note.selectedText = this.noteSelectedText.length > 0 ? this.noteSelectedText : paragraphs[this.noteParagraphIndex];
-      note.noteText = content;
+      const parent = this.notesAt(this.noteParagraphIndex).find((t):boolean => t.id === this.replyId);
+      if (this.replyId && !parent) {
+        this.getUIContext().getPromptAction().showToast({message:'原评论已变化，请重新打开'});
+        return;
+      }
+      if (parent && !parent.syncId) parent.syncId = LibraryStore.unique('note');
+      note.replyTo = parent?.syncId;
+      note.noteText = ReaderNotes.encode(parent ? ReaderNotes.number(parent) : '',content);
       note.textStartOffset = this.noteSelectionStart;
       note.textEndOffset = this.noteSelectionEnd;
       note.createdAt = Date.now();
@@ -3357,9 +3664,9 @@ struct Index {
       Row({space:12}) {
         Text('已选 ' + this.selectedIds.length).fontSize(17).fontWeight(FontWeight.Bold).layoutWeight(1)
           .fontColor($r('app.color.ui_text_primary')).onClick(()=>this.shelfAction('all'))
-        ForEach(['全选','移动','更多','完成'], (label:string,i:number)=>{
+        ForEach(['全选','移动','上传','更多','完成'], (label:string,i:number)=>{
           Text(label).fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.accent()).height(48)
-            .onClick(()=>this.shelfAction(['all','move','batch','end'][i]))
+            .onClick(()=>this.shelfAction(['all','move','upload','batch','end'][i]))
         })
       }.width('100%').height(64)
     } else {
@@ -3402,7 +3709,7 @@ struct Index {
           Text('在线搜书').fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.accent())
         }.constraintSize({minHeight:48}).onClick(()=>this.openOnlineSearch())
       }
-    }.width('100%').margin({top:8,bottom:5})
+    }.width('100%').margin({top:0,bottom:5})
   }
 
   @Builder
@@ -3467,7 +3774,20 @@ struct Index {
       if(this.cover(book)){
         Jacket({bid:this.cover(book),title:book.title})
       } else { JacketArt({title:book.title,compact:compact}) }
-      if (book.pinnedAt > 0) {
+      if (ShelfService.comic(book) && !this.selecting && !compact) {
+        if (book.pinnedAt <= 0) {
+          Text(String(book.subscription ? Math.max(1,book.totalChapters) : 1))
+            .fontSize(11).fontColor(Color.White).fontWeight(FontWeight.Bold)
+            .padding({left:5,right:5}).height(19).borderRadius(8).margin(5)
+            .backgroundColor(InkTheme.fill(this.colorIndex)).accessibilityText('章节数')
+        }
+        if (!book.subscription) {
+          Stack() { InkIcon({symbol:17,side:13,tint:Color.White}) }
+            .width(22).height(22).borderRadius(12).backgroundColor('#990F121C')
+            .position({left:5,bottom:5}).accessibilityText('已在本机')
+        }
+      }
+      if (book.pinnedAt > 0 && !this.selecting) {
         Stack() { InkIcon({symbol:32,side:15,tint:Color.White}) }
           .width(25).height(25).borderRadius(13).margin(5).backgroundColor(InkTheme.fill(this.colorIndex))
       }
@@ -3483,7 +3803,7 @@ struct Index {
   private shelfCols():number { return this.comics ? this.comicColumns : 3; }
 
   private shelfLine(b:BookRecord):string {
-    return ShelfService.comic(b) ? ShelfService.comicProgress(b) :
+    return ShelfService.comic(b) ? ShelfService.comicPosition(b) :
       b.finishedAt ? '已读完' : '已读 ' + this.chapterProgress(b) + '%';
   }
 
@@ -3557,7 +3877,7 @@ struct Index {
           }
         }
       }.width('100%').layoutWeight(1).opacity(0.35+this.shelfPhase*0.65).translate({y:(1-this.shelfPhase)*8})
-    }.width('100%').height('100%').padding({left:16,right:16,top:8}).safeAreaPadding({ top: 8 })
+    }.width('100%').height('100%').padding({left:16,right:16})
       .onAreaChange((oldArea:Area,area:Area)=>{ this.shelfWidth=Number(area.width);this.shelfHeight=Number(area.height) })
   }
 
@@ -3676,7 +3996,7 @@ struct Index {
   }
 
   private readHistory(): BookRecord[] {
-    return this.snapshot.books.filter((b:BookRecord)=>!!b.lastReadAt)
+    return this.snapshot.books.filter((b:BookRecord)=>(b.lastReadAt ?? 0) > this.clearedAt)
       .sort((a:BookRecord,b:BookRecord)=>(b.lastReadAt || 0)-(a.lastReadAt || 0)).slice(0,12);
   }
 
@@ -3741,7 +4061,7 @@ struct Index {
             },(b:BookRecord)=>this.bookRenderKey(b))
           }
         }.backgroundColor($r('app.color.ui_surface')).width('100%').border({width:0.65,color:$r('app.color.ui_border'),radius:20})
-      }.width('100%').padding({left:18,right:18,top:28,bottom:110})
+      }.width('100%').padding({left:18,right:18,top:3,bottom:110})
     }.height('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
 
@@ -3960,6 +4280,7 @@ struct Index {
           InkRow({symbol:6,label:'本机导入',compact:true,run:()=>this.importBooks()})
           InkRow({symbol:5,label:'在线搜书',compact:true,run:()=>this.openOnlineSearch()}).id('guide_home_online')
           InkRow({symbol:26,label:'网页浏览器 · 在线阅读',compact:true,run:()=>this.openBrowser()})
+          InkRow({symbol:24,label:'导入历史',compact:true,run:()=>this.openUtility('imports')})
           InkRow({symbol:27,label:'备份数据',compact:true,run:()=>this.exportBackup()})
           InkRow({symbol:9,label:'恢复数据',compact:true,run:()=>this.restoreBackup()})
           InkRow({symbol:24,label:'本机恢复点',compact:true,last:true,run:()=>this.recovery()})
@@ -3969,7 +4290,7 @@ struct Index {
           InkRow({symbol:19,label:'番茄小说（兼容服务）',compact:true,run:()=>this.openUtility('fanqie')})
           InkRow({symbol:30,label:'开源说明',compact:true,last:true,run:()=>this.openUtility('licenses')})
         }.width('100%').border({width:0.65,color:$r('app.color.ui_border'),radius:20}).clip(true)
-      }.width('100%').padding({ top: 24, bottom: 106 })
+      }.width('100%').padding({ top: 0, bottom: 106 })
     }.layoutWeight(1).width('100%').scrollBar(BarState.Off)
   }
 
@@ -4072,6 +4393,11 @@ struct Index {
             }
           }.width('100%').padding(16).backgroundColor($r('app.color.ui_surface'))
             .border({width:0.65,color:$r('app.color.ui_border'),radius:22})
+          if (this.savedDav) {
+            Button('断开本机连接').height(48).width('100%').borderRadius(14).fontSize(15)
+              .fontColor($r('app.color.ui_text_error')).backgroundColor($r('app.color.ui_surface'))
+              .enabled(!this.webDavBusy).onClick(()=>this.disconnectDav())
+          }
           if (this.webDavStatus.length) {
             Text(this.webDavStatus+(this.webDavBusy ? ' · '+this.webDavProgress+'%' : '')).width('100%').fontSize(14)
               .fontColor(this.webDavStatus.includes('失败') ? $r('app.color.ui_text_error') : $r('app.color.ui_text_muted'))
@@ -4133,16 +4459,24 @@ struct Index {
     if (!b) return '本书已不在书架中';
     const details:string[] = [
       '作者：' + (b.author || '未知'),
-      '类型：' + b.fileType.toUpperCase(),
+      '类型：' + (b.subscription ? '在线漫画' : b.fileType === 'epub-comic' ? 'EPUB 漫画' : b.fileType.toUpperCase()),
       '分类：' + (b.category || '未分类'),
       ShelfService.comic(b) ? ShelfService.comicProgress(b) :
         '章节：' + Math.min(b.currentChapterIndex + 1,b.totalChapters) + '/' + b.totalChapters,
       '状态：' + (b.finishedAt ? '读完' : b.lastReadAt ? '在读' : '未读')
     ];
+    const origin = b.subscription ? ComicSource.nameOf(b.subscription.work.source) : b.origin?.sourceName;
+    if (origin) details.splice(2,0,'原书源：' + origin);
+    const reached = b.totalChapters > 0 ? Math.min(100,Math.round((b.currentChapterIndex+1)*100/b.totalChapters)) : 0;
+    details.push('阅读进度：' + reached + '%');
     if (!ShelfService.comic(b)) {
+      details.push('预计剩余阅读时间：' + ReaderNotes.remaining(b));
       details.push('书签：' + this.snapshot.bookmarks.filter((item:BookmarkRecord)=>item.bookId === b.id).length + ' 个');
       details.push('笔记：' + this.snapshot.notes.filter((item:NoteRecord)=>item.bookId === b.id).length + ' 条');
     }
+    if (b.createdAt) details.push('加入书架：' + this.localDateKey(b.createdAt));
+    if (b.finishedAt) details.push('读完日期：' + this.localDateKey(b.finishedAt));
+    if (!b.originalFilePath && !b.subscription) details.push('原文件：未保留');
     if (b.lastReadAt) details.push('最近阅读：' + this.localDateKey(b.lastReadAt));
     if (b.originalFilePath) {
       let present = false;
@@ -4157,7 +4491,7 @@ struct Index {
     if (!book) return;
     this.openUtility('webdav');
     if (this.selectedCloud && this.webDavUrl.trim().length > 0) {
-      this.cloudShelf(book.title);
+      this.cloudShelf(book.title,[book.id]);
     } else {
       this.webDavStatus = '请先连接 WebDAV，再到云端书架的「本机」选择要上传的书。';
     }
@@ -4285,11 +4619,11 @@ struct Index {
         Row() {
           Text(this.utilityPage === 'general' ? '通用设置' : this.utilityPage==='palette' ? '界面颜色' :
             this.utilityPage==='novelOptions' ? '下载正文' : this.utilityPage === 'split' ? '重新分章' : this.utilityPage === 'groups' ? (this.movingGroup ? '移动到分组' : '书架分组') :
-            this.utilityPage === 'stats' ? '阅读统计' : this.utilityPage === 'history' ? '最近阅读' :
+            this.utilityPage === 'stats' ? '阅读统计' : this.utilityPage === 'history' ? '最近阅读' : this.utilityPage === 'imports' ? '导入历史' :
             this.utilityPage === 'goal' ? '每日阅读目标' : this.utilityPage === 'category' ? '分类筛选' :
-              this.utilityPage === 'imports' ? '导入记录' : this.utilityPage === 'background' ? '书架背景' :
+              this.utilityPage === 'added' ? '入架记录' : this.utilityPage === 'background' ? '书架背景' :
                 this.utilityPage === 'accounts' ? (this.fanqieWebEnabled ? '账号管理' : '登录账号') :
-                  this.utilityPage === 'cache' ? '清除缓存' :
+                  this.utilityPage === 'cropAvatar' ? '裁剪头像' : this.utilityPage === 'cache' ? '清除缓存' :
                     this.utilityPage === 'versions' ? '版本与更新' :
                     this.utilityPage === 'guides' ? '使用指南' : this.utilityPage === 'licenses' ? '开源说明' :
                       this.utilityPage === 'fanqie' ? '番茄小说（兼容服务）' : this.utilityPage === 'online' ? '在线搜书' : this.utilityPage === 'webdav' ? 'WebDAV 同步' :
@@ -4360,15 +4694,21 @@ struct Index {
               .padding({ left: 4, right: 4 })
             }.width('100%')
           }.width('100%').constraintSize({maxHeight:'70%'}).scrollBar(BarState.Auto)
+        } else if (this.utilityPage === 'imports') {
+          this.importHistory()
         } else if (this.utilityPage === 'history') {
-          if (this.snapshot.books.length === 0) {
+          if (this.readHistory().length) {
+            Button('清空本机最近阅读').fontSize(14).fontColor($r('app.color.ui_text_error'))
+              .height(42).backgroundColor(Color.Transparent).onClick(()=>this.clearLocalLog(true))
+          }
+          if (this.readHistory().length === 0) {
             Text('还没有阅读记录')
               .fontSize(16)
               .fontColor($r('app.color.ui_text_muted'))
               .margin({ top: 36, bottom: 36 })
           } else {
             List({ space: 4 }) {
-              ForEach(this.sortedBooks(this.snapshot.books).slice(0, 10), (book: BookRecord) => {
+              ForEach(this.readHistory(), (book: BookRecord) => {
                 ListItem() {
                   Row() {
                     Column() {
@@ -4475,9 +4815,9 @@ struct Index {
           .height(420)
           .width('100%')
           .margin({ top: 12 })
-        } else if (this.utilityPage === 'imports') {
+        } else if (this.utilityPage === 'added') {
           if (this.snapshot.books.length === 0) {
-            Text('还没有导入记录')
+            Text('书架还没有书')
               .fontSize(16)
               .fontColor($r('app.color.ui_text_muted'))
               .margin({ top: 36, bottom: 36 })
@@ -4629,9 +4969,18 @@ struct Index {
             },
             onClose: (): void => this.closeUtility()
           })
+        } else if (this.utilityPage === 'cropAvatar') {
+          Scroll() {
+            AvatarCrop({source:this.avatarDraft,tint:this.accent(),apply:(file:string)=>this.acceptPortrait(file)})
+          }.width('100%').constraintSize({maxHeight:'76%'})
         } else if (this.utilityPage === 'cache') {
           Scroll() {
           Column({ space: 12 }) {
+            Column() {
+              InkRow({symbol:24,label:'清空最近阅读',compact:true,run:()=>this.clearLocalLog(true)})
+              InkRow({symbol:6,label:'清空导入历史',compact:true,run:()=>this.clearLocalLog(false)})
+              InkRow({symbol:4,label:'清理旧头像',compact:true,last:true,run:()=>this.oldPortraits()})
+            }.width('100%').borderRadius(18).clip(true)
             Text('清理缓存不会删除书架上的书籍、阅读进度、书签、笔记或 WebDAV 配置。')
               .fontSize(14)
               .lineHeight(21)
@@ -4905,13 +5254,62 @@ struct Index {
         .animation({duration:190,curve:Curve.EaseOut}))
   }
 
+  private reply(note: NoteRecord): void {
+    this.replyId = note.id;
+    this.noteSelectedText = note.selectedText;
+    this.noteSelectionStart = note.textStartOffset;
+    this.noteSelectionEnd = note.textEndOffset;
+    this.noteDraft = '';
+  }
+
+  @Builder
+  private commentLine(note: NoteRecord, nested: boolean) {
+    Column({space:6}) {
+      Text(ReaderNotes.display(note.noteText)).fontSize(16).lineHeight(24)
+        .fontColor($r('app.color.ui_text_primary')).width('100%')
+        .onClick(() => this.openNoteEditor(this.noteParagraphIndex,note))
+      Row() {
+        Text(this.noteDate(note.createdAt)).fontSize(12).fontColor($r('app.color.ui_text_muted')).layoutWeight(1)
+        Button('编辑').fontSize(13).height(38).backgroundColor(Color.Transparent).fontColor(this.accent())
+          .onClick(() => this.openNoteEditor(this.noteParagraphIndex,note))
+        if (!nested && !ReaderNotes.parent(note.noteText)) {
+          Button('回复').fontSize(13).height(38).fontColor(this.accent()).backgroundColor(Color.Transparent)
+            .onClick(() => this.reply(note))
+        }
+      }.width('100%')
+    }.width('100%').padding({left:nested ? 24 : 0,top:6})
+  }
+
+  @Builder
+  private threadCard(thread: NoteThread) {
+    Column() {
+      this.commentLine(thread.parent,false)
+      if (thread.replies.length) {
+        Button(this.openThreads.includes(thread.parent.id) ? '收起回复' : '展开 ' + thread.replies.length + ' 条回复')
+          .height(40).fontSize(14).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .onClick(() => {
+            const id = thread.parent.id;
+            this.getUIContext().animateTo({duration:200,curve:Curve.EaseOut},() => {
+              this.openThreads = this.openThreads.includes(id) ? this.openThreads.filter((v):boolean => v !== id) :
+                this.openThreads.concat(id);
+            });
+          })
+        if (this.openThreads.includes(thread.parent.id)) {
+          ForEach(thread.replies,(r:NoteRecord) => { this.commentLine(r,true) },(r:NoteRecord):string => r.id)
+        }
+      }
+    }.width('100%').backgroundColor($r('app.color.ui_surface')).borderRadius(16)
+      .padding({left:14,right:14,top:6,bottom:6}).margin({bottom:8})
+  }
+
+
   @Builder
   private readerCommentEditor() {
     Column().width('100%').height('100%').backgroundColor('#66000000')
       .opacity(this.noteProgress).onClick(() => this.closeNoteEditor())
     Column() {
       Row() {
-        Text(this.editingNoteId ? '编辑笔记' : '全部评论  ' + this.notesAt(this.noteParagraphIndex).length)
+        Text(this.editingNoteId ? '编辑笔记' : this.replyId ? '回复评论' : '全部评论  ' + this.notesAt(this.noteParagraphIndex).length)
           .fontSize(21).fontWeight(FontWeight.Bold).layoutWeight(1).fontColor($r('app.color.ui_text_primary'))
         Button({type:ButtonType.Normal}) {
           InkIcon({symbol:8,side:20,tint:$r('app.color.ui_text_primary')})
@@ -4924,12 +5322,9 @@ struct Index {
             .layoutWeight(1).textAlign(TextAlign.Center).width('100%')
         } else {
           List() {
-            ForEach(this.notesAt(this.noteParagraphIndex),(note: NoteRecord) => {
-              ListItem() {
-                this.drawerCard(note.selectedText,this.noteDate(note.createdAt),note.noteText,
-                  () => this.openNoteEditor(this.noteParagraphIndex,note))
-              }
-            },(note: NoteRecord):string => note.id)
+            ForEach(ReaderNotes.group(this.notesAt(this.noteParagraphIndex)),(thread: NoteThread) => {
+              ListItem() { this.threadCard(thread) }
+            },(thread: NoteThread):string => thread.parent.id + ':' + thread.parent.updatedAt + ':' + thread.replies.length)
           }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
         }
       } else {
@@ -4943,7 +5338,7 @@ struct Index {
           .fontColor($r('app.color.ui_text_primary')).placeholderColor($r('app.color.ui_text_muted'))
           .caretColor(this.accent()).backgroundColor($r('app.color.ui_surface')).borderRadius(14)
           .onChange((value: string) => this.noteDraft = value)
-        Button(this.editingNoteId ? '保存' : '发布',{type:ButtonType.Normal})
+        Button(this.editingNoteId ? '保存' : this.replyId ? '回复' : '发布',{type:ButtonType.Normal})
           .height(48).fontSize(15).fontWeight(FontWeight.Bold).borderRadius(14)
           .fontColor(Color.White).backgroundColor(InkTheme.fill(this.colorIndex))
           .enabled(this.noteDraft.trim().length > 0).onClick(() => this.saveNote())
@@ -4951,7 +5346,10 @@ struct Index {
       if (this.editingNoteId) {
         Button('删除',{type:ButtonType.Normal}).width('100%').height(48).fontSize(15).borderRadius(14)
           .fontColor($r('app.color.ui_text_error')).backgroundColor($r('app.color.ui_surface_error'))
-          .margin({top:12}).onClick(() => this.deleteEditingNote())
+          .margin({top:12}).onClick(() => InkDialog.show(this.getUIContext(),{
+            title:'删除这条笔记？',message:'只删除当前内容。已有回复会单独保留。',primaryButton:{value:'取消',action:()=>{}},
+            secondaryButton:{value:'删除',action:()=>this.deleteEditingNote()}
+          }))
       }
     }.width('100%').height(this.editingNoteId ? undefined : '62%')
       .padding({left:16,right:16,top:6,bottom:22}).backgroundColor($r('app.color.ui_page_background'))
@@ -5101,11 +5499,29 @@ struct Index {
     ReaderTopBar({
       title: this.isComicBook() ? this.currentBookTitle() : this.currentChapter().title,
       top: this.readerControlsTop(),
+      systemStatus: this.isComicBook() && this.readerControlsVisible,
       back: (): void => { if (this.readerControlsVisible) this.closeReader(); }
     }).width('100%').position({x:0,y:0}).opacity(this.readerControlsProgress)
       .translate({y:(this.readerControlsProgress - 1) * 20})
       .accessibilityLevel(this.readerControlsVisible ? 'auto' : 'no-hide-descendants')
       .hitTestBehavior(this.readerControlsVisible ? HitTestMode.Default : HitTestMode.None)
+  }
+
+  private async comicTool(kind: string): Promise<void> {
+    if (!this.readerControlsVisible || this.showSettings || this.showCatalog) return;
+    if (kind === 'contents') { this.handleReaderNavigation(0); return; }
+    if (kind === 'settings') { this.openSettings(); return; }
+    if (kind !== 'mode') return;
+    const id = this.currentBookId;
+    const selected = await comicChoice(this.getUIContext(),'阅读模式',COMIC_MODES,ComicDisplay.modeIndex(this.comicOptions));
+    if (selected < 0 || id !== this.currentBookId || this.page !== 'reader') return;
+    ComicDisplay.setMode(this.comicOptions,selected);
+    this.persistProgress();
+  }
+
+  private comicSeek(index:number):void {
+    if (!this.readerControlsVisible || this.showSettings || !this.chapters.length) return;
+    this.onComicPageChanged(Math.min(this.chapters.length-1,Math.max(0,index)));
   }
 
   private toggleComicFavorite(id: string): void {
@@ -5157,6 +5573,18 @@ struct Index {
       .hitTestBehavior(this.readerControlsVisible && !this.showSettings ? HitTestMode.Default : HitTestMode.None)
   }
 
+  private turnReaderKey(event: KeyEvent): boolean {
+    if (!this.readerVolume || this.isComicBook() || !this.appInForeground || this.showCatalog || this.showSettings ||
+      this.noteEditorVisible || this.onboardingVisible || this.readerSelectionMenuVisible ||
+      (event.keyCode !== KeyCode.KEYCODE_VOLUME_UP && event.keyCode !== KeyCode.KEYCODE_VOLUME_DOWN)) return false;
+    if (event.type !== KeyType.Down) return true;
+    const next = event.keyCode === KeyCode.KEYCODE_VOLUME_DOWN;
+    if (this.readerReadMode === 0) this.turnPageByTap(next ? -1 : 1);
+    else if (next ? this.readerScroller.isAtEnd() : (this.scrollY() ?? 0) <= 1) this.changeChapter(this.chapterIndex + (next ? 1 : -1));
+    else this.readerScroller.scrollPage({next:next,animation:true});
+    return true;
+  }
+
   @Builder
   private ReaderPage() {
     Stack({ alignContent: Alignment.TopStart }) {
@@ -5166,7 +5594,7 @@ struct Index {
             chapters: this.chapters,
             chapterIndex: $chapterIndex,
             readMode: this.comicOptions.mode, rtl: this.comicOptions.rtl, quality: this.comicOptions.quality,
-            fitMode:this.comicOptions.fitMode, showPage:!this.comicOptions.hidePage && !this.comicOptions.clock,
+            fitMode:this.comicOptions.fitMode, showPage:false,
             rotation:this.comicOptions.rotation,keepAwake:this.comicOptions.keepAwake,
             gap: this.comicOptions.gap, trim: this.comicOptions.trim, lightLevel: this.comicOptions.brightness,
             volume: this.comicOptions.volume, speed: this.comicOptions.speed,
@@ -5249,7 +5677,7 @@ struct Index {
                 }
                 const notes = this.notesAt(index);
                 if (notes.length > 0) {
-                  this.openNoteEditor(index, notes[0]);
+                  this.openNoteEditor(index);
                 } else {
                   this.toggleReaderControls();
                 }
@@ -5273,7 +5701,7 @@ struct Index {
                   }
                 })
                 .onClick(()=>this.changeChapter(this.chapterIndex+1))
-            } else if (this.chapterIndex > 0 || this.pendingChapters()) {
+            } else {
             Row() {
               Button('上一章')
                 .enabled(this.chapterIndex > 0)
@@ -5281,8 +5709,7 @@ struct Index {
                 .backgroundColor('#00000000')
                 .onClick(() => this.changeChapter(this.chapterIndex - 1))
               Blank()
-              Button(this.chapterIndex + 1 >= this.chapters.length ? '已读完' : '下一章')
-                .enabled(this.chapterIndex + 1 < this.chapters.length || this.pendingChapters())
+              Button(this.pendingChapters() ? '等待下载' : '完读总结')
                 .fontColor(this.readerTextColor())
                 .backgroundColor('#00000000')
                 .onClick(() => this.changeChapter(this.chapterIndex + 1))
@@ -5344,12 +5771,25 @@ struct Index {
 
       if (!this.isComicBook()) {
         ReaderStatus({positionText:this.positionText(), ink:this.readerTextColor()})
-      } else if (this.comicOptions.clock) {
+      } else if (this.comicOptions.clock && !this.readerControlsVisible) {
         ReaderStatus({positionText:this.comicOptions.hidePage ? '' : (this.chapterIndex + 1) + ' / ' + this.chapters.length,
           ink:this.comicOptions.paper === 1 ? '#24211D' : this.comicOptions.paper === 2 ? this.readerTextColor() : '#EAEAEA'})
       }
-      this.ReaderTopControls()
-      this.ReaderBottomControls()
+      if (this.isComicBook()) {
+        ComicBars({title:this.currentBookTitle(),subtitle:'本地漫画  ·  本地',
+          readerLayer:this.showSettings ? 'settings' : this.readerControlsVisible ? 'bar' : '',
+          page:this.chapterIndex,count:this.chapters.length,options:$comicOptions,
+          activate:(kind:string):void => { this.comicTool(kind); },
+          action:():void => { if (this.readerControlsVisible) this.closeReader(); },
+          go:(index:number):void => this.comicSeek(index),
+          step:(delta:number):void => {
+            const unit = this.comicOptions.mode === 2 ? 2 : 1;
+            this.comicSeek((Math.floor(this.chapterIndex/unit)+delta)*unit);
+          }})
+      } else {
+        this.ReaderTopControls()
+        this.ReaderBottomControls()
+      }
 
       if (this.showCatalog) {
         Row() {
@@ -5359,6 +5799,16 @@ struct Index {
                 .fontSize(22).fontWeight(FontWeight.Bold).maxLines(2)
                 .textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1)
                 .fontColor($r('app.color.ui_text_primary'))
+              if (this.isComicBook()) {
+                if (this.drawerTab === 'catalog') {
+                  InkTool({symbol:this.pageList ? 2 : 22,plain:true,label:this.pageList ? '缩略图' : '列表',
+                    run:()=>{this.pageList = !this.pageList}})
+                }
+                InkTool({symbol:this.isCurrentBookmarked() ? 23 : 11,plain:true,label:this.isCurrentBookmarked() ? '移除书签' : '添加书签',
+                  run:()=>this.toggleBookmark()})
+                InkTool({symbol:this.currentBook()?.favorite ? 23 : 36,plain:true,label:this.currentBook()?.favorite ? '取消收藏' : '收藏',
+                  run:()=>this.toggleComicFavorite(this.currentBookId)})
+              }
             }
             .width('100%').padding({top:this.readerControlsTop(),bottom:16})
 
@@ -5384,7 +5834,7 @@ struct Index {
             .backgroundColor($r('app.color.ui_surface')).border({radius:18,width:0.6,color:$r('app.color.ui_border')}).margin({bottom:12})
 
             if (this.drawerTab === 'catalog') {
-              if (this.isComicBook()) {
+              if (this.isComicBook() && !this.pageList) {
                 Grid(this.catalogScroller) {
                   ForEach(this.chapters, (chapter: ChapterRecord, index: number) => {
                     GridItem() {
@@ -5434,11 +5884,12 @@ struct Index {
                 .padding({ left: 14, right: 14, top: 12, bottom: 16 })
                 .layoutWeight(1)
                 .scrollBar(BarState.On)
+                .onAppear(()=>{setTimeout(()=>{if(this.showCatalog && this.drawerTab==='catalog') this.catalogScroller.scrollToIndex(this.chapterIndex,false,ScrollAlign.CENTER)},60)})
               } else {
               List({scroller:this.catalogScroller}) {
                 ForEach(this.chapters, (chapter: ChapterRecord, index: number) => {
                   ListItem() {
-                    Text((index + 1) + '   ' + chapter.title)
+                    Text(this.isComicBook() ? '第 ' + (index+1) + ' 页' : (index + 1) + '   ' + chapter.title)
                     .fontSize(16).fontColor(index === this.chapterIndex ? this.accent() : $r('app.color.ui_text_primary'))
                     .fontWeight(index === this.chapterIndex ? FontWeight.Bold : FontWeight.Normal)
                     .width('100%').constraintSize({minHeight:48}).padding(12).margin({bottom:2})
@@ -5475,7 +5926,7 @@ struct Index {
                   ForEach(this.currentNotes(), (note: NoteRecord) => {
                     ListItem() {
                       this.drawerCard(this.chapters[note.chapterIndex]?.title || '阅读笔记',
-                        this.noteDate(note.createdAt),note.noteText || note.selectedText,() => this.openDrawerNote(note))
+                        this.noteDate(note.createdAt),ReaderNotes.display(note.noteText) || note.selectedText,() => this.openDrawerNote(note))
                     }
                   }, (note: NoteRecord) => note.id)
                 }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
@@ -5512,9 +5963,11 @@ struct Index {
       if (this.showSettings) {
         Column().width('100%').height('100%').onClick(() => this.closeSettings())
         if (this.isComicBook()) {
-          ComicPreferences({ options: $comicOptions, done: (): void => this.closeSettings() })
-            .width('100%').height(this.readerViewportHeight * 0.72)
-            .position({left:0,bottom:0}).opacity(this.settingsProgress)
+          Column() {
+            ComicPreferences({ options: $comicOptions, done: (): void => this.closeSettings() })
+              .width('100%').height('100%').constraintSize({maxWidth:560})
+          }.width('100%').padding({left:10,right:10}).height('90%')
+            .position({left:0,bottom:32}).opacity(this.settingsProgress)
             .translate({y:(1 - this.settingsProgress) * 32})
         } else {
           ReaderSettingsSheet({
@@ -5534,6 +5987,8 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+    .focusable(!this.isComicBook()).defaultFocus(!this.isComicBook())
+    .onKeyEvent((event: KeyEvent):boolean => this.turnReaderKey(event))
     .opacity(this.readerProgress)
     .scale({ x: 0.985 + this.readerProgress * 0.015, y: 0.985 + this.readerProgress * 0.015 })
   }

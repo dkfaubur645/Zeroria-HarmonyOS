@@ -1,3 +1,5 @@
+import { InkDialog } from './InkDialog';
+import { ComicSchedule } from '../comic/ComicSchedule';
 import { InkIcon } from './InkIcon';
 import { InkTheme } from '../data/InkTheme';
 import { ComicStorage } from '../data/ComicStorage';
@@ -138,9 +140,14 @@ export struct ComicSites {
       if (key === 'enabled' && row) row.enabled = flag;
       if (key === 'all' && row) row.aggregate = flag;
       if (key === 'timer') p.timed = flag;
+      if (key === 'trackWifi') p.trackWifi = flag;
       if (key === 'wifi') p.wifi = flag;
       if (key === 'notify') p.notify = flag;
     });
+    if (key === 'timer' || key === 'trackWifi') {
+      ComicSchedule.configure(this.service.host.abilityInfo.bundleName,this.profile.timed,!!this.profile.trackWifi)
+        .then((ok:boolean) => { if (!ok && this.profile.timed) this.message = '系统暂未安排后台检查，将在返回前台时检查'; });
+    }
   }
 
   private async notify(checked: boolean): Promise<void> {
@@ -190,7 +197,7 @@ export struct ComicSites {
 
   private disconnect(): void {
     const site = this.selection;
-    this.getUIContext().showAlertDialog({ title:'断开本机连接', message:'保留收藏和离线文件。重新连接原书库后可继续使用，服务器内容不受影响。',
+    InkDialog.show(this.getUIContext(),{ title:'断开本机连接', message:'保留收藏和离线文件。重新连接原书库后可继续使用，服务器内容不受影响。',
       primaryButton:{ value:'取消',action:(): void => {} },
       secondaryButton:{ value:'断开',action:(): void => {
         try {
@@ -223,7 +230,7 @@ export struct ComicSites {
 
   private clearCache(key: string): void {
     const name = key ? ComicSource.nameOf(key) + ' 的临时图片' : '漫画图片缓存';
-    this.getUIContext().showAlertDialog({title:'清除' + name + '？',message:'保留书架、离线文件和进度。',
+    InkDialog.show(this.getUIContext(),{title:'清除' + name + '？',message:'保留书架、离线文件和进度。',
       primaryButton:{value:'取消',action:(): void => {}},secondaryButton:{value:'清除', action:(): void => {
         try {
           for (const site of key ? [key] : ComicStorage.SOURCES) this.service.clear(site);
@@ -243,7 +250,7 @@ export struct ComicSites {
   }
 
   private networkHelp(): void {
-    this.getUIContext().showAlertDialog({
+    InkDialog.show(this.getUIContext(),{
       title:'使用局域网服务器',
       message:'请让手机和书库服务器连接同一个局域网，使用证书受信任的 HTTPS 地址。Komga 需要服务器地址，Kavita 需要个人 OPDS 地址。请勿分享含密钥的地址。',
       confirm:{value:'知道了',action:(): void => {}}
@@ -264,6 +271,7 @@ export struct ComicSites {
 
   private checked(key: string): boolean {
     if (key === 'timer') return this.profile.timed;
+    if (key === 'trackWifi') return !!this.profile.trackWifi;
     if (key === 'notify') return this.profile.notify;
     if (key === 'wifi') return this.profile.wifi;
     return this.row().aggregate;
@@ -485,10 +493,11 @@ export struct ComicSites {
       this.section('追更检查')
       Column() {
         this.line('定时追更','timer','约每 6 小时')
+        this.line('仅用 Wi-Fi 自动追更','trackWifi')
         this.line('有更新时通知我','notify')
         this.line('仅用 Wi-Fi 保存离线页','wifi')
       }.box()
-      this.caption('开启后返回前台时检查更新，包括已关注画师的新作。可以在作品详情中为单部漫画关闭追更。')
+      this.caption('系统根据电量与网络安排检查，错过的检查会在打开应用时补上。可在作品详情中关闭单部漫画的追更。')
     } else if (this.selection === 'library') {
       this.sources(true)
     } else {

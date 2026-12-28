@@ -16,6 +16,7 @@ export class TrialPosition {
   chapter: string = '';
   link: string = '';
   scroll: number = 0;
+  page: number = 0;
   time: number = 0;
 }
 
@@ -131,7 +132,7 @@ export class NovelReading {
       !/[?&](?:auth|key|password|access_token|token|session|cookie|sign|signature)=/i.test(url));
   }
 
-  remember(book: OnlineBookResult, title: string, link: string, scroll: number): TrialPosition[] {
+  remember(book: OnlineBookResult, title: string, link: string, scroll: number, page: number = 0): TrialPosition[] {
     const entry = new TrialPosition();
     entry.item.sourceId = book.sourceId;
     entry.item.sourceName = (book.sourceName ?? '').slice(0,80);
@@ -140,6 +141,7 @@ export class NovelReading {
     entry.item.url = book.url;
     entry.chapter = title;
     entry.link = link;
+    entry.page = Math.max(0,Math.floor(page));
     entry.scroll = Math.max(0,Math.round(scroll));
     entry.time = Date.now();
     const all = this.recent();

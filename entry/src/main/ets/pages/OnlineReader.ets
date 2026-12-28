@@ -1,3 +1,4 @@
+import { KeyCode } from '@kit.InputKit';
 import { curves } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
 import { ReaderTopBar, ReaderTray, ReaderStatus, ReaderSettingsSheet, ReaderPageText } from '../components/ReaderChrome';
@@ -7,11 +8,14 @@ import { common } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
 import { LibraryStore } from '../data/LibraryStore';
 import { AppTheme } from '../data/AppTheme';
-import { OnlineBookService } from '../data/OnlineBookService';
+import { NovelReading } from '../data/NovelReading';
+import { TrialSession } from '../data/TrialSession';
+import { OnlineBookService, ChapterReference, OnlineDownloadCancelToken } from '../data/OnlineBookService';
 import { OnlinePageContent, OnlinePageExtractor } from '../data/OnlinePageExtractor';
 import { OnlineExtractionRule } from '../model/Models';
 
 class OnlineReaderParams {
+  trialId?: number;
   initialUrl: string = '';
 }
 
@@ -74,6 +78,79 @@ struct OnlineReader {
   private continuationStartPage: number = 0;
   private visitedSitePages: Set<string> = new Set<string>();
 
+  @StorageLink('readerVolume') private volume: boolean = false;
+  private trial?: TrialSession;
+  private request?: OnlineDownloadCancelToken;
+  private scrollView: Scroller = new Scroller();
+  @State private trialActive: boolean = false;
+  @State private currentIndex: number = 0;
+  private restoring: boolean = false;
+
+  private rememberTrial(): void {
+    const session = this.trial;
+    if (!session || !this.content || this.loading || this.restoring) return;
+    const chapter = session.getData(this.currentIndex);
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      new NovelReading(ctx).remember(session.book,chapter.title,chapter.url,this.scrolled,this.pageIndex);
+      session.refresh();
+    } catch (_) {
+      this.getUIContext().getPromptAction().showToast({message:'本机未能保存试读进度'});
+    }
+  }
+
+  private async openTrial(index: number, scroll: number = 0, page: number = 0): Promise<void> {
+    const session = this.trial;
+    if (!session || !this.service || !session.getData(index)) return;
+    this.rememberTrial();
+    this.request?.cancel();
+    const request = new OnlineDownloadCancelToken('已退出试读');
+    this.request = request;
+    this.catalog = false;
+    this.currentIndex = index;
+    this.chapterTitle = session.getData(index).title;
+    this.bookTitle = session.book.bookName;
+    this.sourceName = session.book.sourceName;
+    this.previousUrl = index > 0 ? 'previous' : '';
+    this.nextUrl = index + 1 < session.totalCount() ? 'next' : '';
+    this.setControlsVisible(false);
+    this.loading = true;
+    this.content = '';
+    this.statusText = '正在读取正文…';
+    this.userScrolled = false;
+    this.restoring = false;
+    this.scrolled = 0;
+    this.pageIndex = 0;
+    try {
+      const text = await this.service.trial(session.book,session.catalog,index,request);
+      if (request.cancelled) return;
+      if (!text.trim()) throw new Error('本章暂无可读正文');
+      this.content = text;
+      this.loading = false;
+      if (this.readMode === 0) {
+        this.rebuildPages();
+        this.pageIndex = page < 0 ? this.pages.length - 1 : Math.min(page,this.pages.length - 1);
+        this.rememberTrial();
+      } else {
+        this.restoring = true;
+        setTimeout((): void => {
+          if (request.cancelled) return;
+          if (scroll && this.readMode === 1) this.scrollView.scrollTo({ xOffset: 0, yOffset: scroll, animation: false });
+          this.scrolled = scroll;
+          this.restoring = false;
+          this.rememberTrial();
+        },100);
+      }
+    } catch (error) {
+      if (request.cancelled) return;
+      this.statusText = String(error.message).replace(/^(?:Error:\s*)+/,'') || '读取失败，请重试';
+      this.loading = false;
+    }
+  }
+
+  onPageHide(): void { this.rememberTrial(); }
+
+
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.service = new OnlineBookService(context);
@@ -87,11 +164,24 @@ struct OnlineReader {
     this.pageMargin = snapshot.settings.pageMargin;
     this.readMode = snapshot.settings.readMode === 0 ? 0 : 1;
     const params = this.getUIContext().getRouter().getParams() as OnlineReaderParams;
-    this.webSrc = params === undefined ? 'about:blank' : params.initialUrl;
+    if (params?.trialId) {
+      this.trialActive = true;
+      this.trial = TrialSession.take(params.trialId);
+      if (this.trial) this.openTrial(this.trial.index,this.trial.scroll,this.trial.page);
+      else {
+        this.loading = false;
+        this.statusText = '试读已过期，请从最近在线阅读重新进入';
+      }
+      return;
+    }
+    this.webSrc = params?.initialUrl || 'about:blank';
     this.currentUrl = this.webSrc;
   }
 
   aboutToDisappear(): void {
+    this.rememberTrial();
+    this.request?.cancel();
+    this.extractionTicket++;
     this.turnTicket++;
     this.saveSettings();
   }
@@ -428,6 +518,10 @@ struct OnlineReader {
     if (url.length === 0 || this.loading) {
       return;
     }
+    if (this.trial) {
+      this.openTrial(this.currentIndex + direction,0,direction < 0 ? -1 : 0);
+      return;
+    }
     this.pendingDirection = direction;
     this.pendingLoadKind = 'chapter';
     this.visitedSitePages.clear();
@@ -451,6 +545,7 @@ struct OnlineReader {
     if (target < 0 || target >= this.pages.length || this.fromPage >= 0) return;
     this.fromPage = this.pageIndex;
     this.pageIndex = target;
+    this.rememberTrial();
     this.turnProgress = 0;
     const ticket = ++this.turnTicket;
     this.getUIContext().animateTo({
@@ -554,7 +649,11 @@ struct OnlineReader {
           .fontColor(this.secondaryTextColor())
           .textAlign(TextAlign.Center)
           .padding({ left: 28, right: 28 })
-        Button('返回浏览器')
+        if (this.trial) {
+          Button('重新读取').backgroundColor(this.accent()).onClick(() => this.openTrial(this.currentIndex))
+          Button('查看目录').onClick(() => { this.catalog = true; })
+        }
+        Button(this.trialActive ? '返回搜索' : '返回浏览器')
           .fontColor($r('app.color.ui_text_on_accent'))
           .backgroundColor(this.accent())
           .onClick((): void => this.getUIContext().getRouter().back())
@@ -563,7 +662,7 @@ struct OnlineReader {
       .height('100%')
       .justifyContent(FlexAlign.Center)
     } else if (this.readMode === 1) {
-      Scroll() {
+      Scroll(this.scrollView) {
         Column() {
           Text(this.chapterTitle)
             .fontSize(this.textSize + 3)
@@ -610,11 +709,12 @@ struct OnlineReader {
       .align(Alignment.Top)
       .scrollBar(BarState.Off)
       .onDidScroll((x:number,y:number): void => {
-        if (y > 0) this.userScrolled = true;
-        this.scrolled = Math.max(0, this.scrolled + y);
+        if (y > 0 && !this.restoring) this.userScrolled = true;
+        this.scrolled = Math.max(0,this.scrollView.currentOffset().yOffset);
         if (!this.settingsVisible && !this.catalog) this.setControlsVisible(false);
       })
-      .onReachEnd(()=>{ if(this.userScrolled && !this.loading){this.userScrolled=false;this.nextPage()} })
+      .onScrollStop(() => this.rememberTrial())
+      .onReachEnd(()=>{ if(!this.restoring && this.userScrolled && !this.loading){this.userScrolled=false;this.nextPage()} })
       .onTouch((event: TouchEvent): void => this.handleReaderTouch(event))
     } else {
       Stack({alignContent: Alignment.TopStart}) {
@@ -653,7 +753,7 @@ struct OnlineReader {
   @Builder
   private ReaderBottomControls() {
     ReaderTray({
-      online:true, compact:this.viewportHeight < 460,
+      online:true, trial:this.trialActive, compact:this.viewportHeight < 460,
       progress:this.progress(), pageLabel:this.readMode === 0 ? (this.pageIndex+1)+'/'+this.pages.length : '',
       previous:(this.readMode === 0 && this.pageIndex > 0) || this.previousSitePageUrl ? '上一页' : '上一章',
       next:(this.readMode === 0 && this.pageIndex+1 < this.pages.length) || this.nextSitePageUrl ? '下一页' : '下一章',
@@ -661,6 +761,7 @@ struct OnlineReader {
       canNext:!this.loading && ((this.readMode === 0 && this.pageIndex+1 < this.pages.length) || !!this.nextSitePageUrl || !!this.nextUrl),
       turn:(direction:number):void => { if (direction > 0) this.nextPage(); else this.previousPage(); },
       action:(index:number):void => {
+        if (index === 1) this.getUIContext().getRouter().back();
         if (index === 3) this.openSettings();
         if (index === 0) { this.setControlsVisible(false); this.catalog = true; }
       }
@@ -679,6 +780,22 @@ struct OnlineReader {
           .maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis}).width('100%')
         Text('目录').fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.accent()).height(56).width('100%')
           .textAlign(TextAlign.Center).backgroundColor($r('app.color.ui_surface')).borderRadius(18)
+        if (this.trialActive && this.trial) {
+          List({ initialIndex: Math.max(0,this.currentIndex - 3), space: 4 }) {
+            LazyForEach(this.trial, (item: ChapterReference, i: number) => {
+              ListItem() {
+                Text(item.title).fontSize(16).padding(12).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
+                  .width('100%').constraintSize({minHeight:48}).borderRadius(14)
+                  .fontColor(i === this.currentIndex ? this.accent() : $r('app.color.ui_text_primary'))
+                  .backgroundColor(i === this.currentIndex ? InkTheme.soft(this.tint) : Color.Transparent)
+                  .onClick(() => {
+                    this.catalog = false;
+                    if (i !== this.currentIndex || !this.content) this.openTrial(i);
+                  })
+              }
+            }, (_item: ChapterReference,i: number): string => String(i))
+          }.layoutWeight(1).width('100%')
+        } else {
         Scroll() {
           Column({space:4}) {
             if (this.previousSitePageUrl || this.previousUrl) {
@@ -702,11 +819,24 @@ struct OnlineReader {
             }
           }.width('100%')
         }.layoutWeight(1).width('100%').align(Alignment.Top)
+        }
       }.height('100%').width(Math.min(330,this.viewportWidth * 0.88))
         .padding({left:22,right:22,top:this.topPadding(),bottom:18}).backgroundColor($r('app.color.ui_page_background'))
       Blank().height('100%').layoutWeight(1).backgroundColor('#66000000').onClick(() => { this.catalog = false; })
     }.width('100%').height('100%')
       .transition(TransitionEffect.move(TransitionEdge.START).animation({duration:260,curve:Curve.EaseOut}))
+  }
+
+  private turnKey(event: KeyEvent): boolean {
+    if (!this.volume || this.loading || this.catalog || this.settingsVisible ||
+      (event.keyCode !== KeyCode.KEYCODE_VOLUME_DOWN && event.keyCode !== KeyCode.KEYCODE_VOLUME_UP)) return false;
+    if (event.type !== KeyType.Down) return true;
+    const next = event.keyCode === KeyCode.KEYCODE_VOLUME_DOWN;
+    if (this.readMode === 1 && (next ? !this.scrollView.isAtEnd() : this.scrolled > 1)) {
+      this.scrollView.scrollPage({next:next,animation:true});
+    } else if (next) this.nextPage();
+    else this.previousPage();
+    return true;
   }
 
   build() {
@@ -728,6 +858,7 @@ struct OnlineReader {
         }
       })
 
+      if (!this.trialActive) {
       Web({ src: this.webSrc, controller: this.controller })
         .width(1)
         .height(1)
@@ -750,6 +881,7 @@ struct OnlineReader {
           this.scheduleExtraction(event.url);
         })
 
+      }
       if (this.content.length > 0) {
         ReaderStatus({positionText:this.chapterTitle + '   ·   ' + (this.readMode === 0 ?
           (this.pageIndex + 1) + ' / ' + this.pages.length : Math.round(this.progress()) + '%'),ink:this.readerTextColor()})
@@ -762,6 +894,7 @@ struct OnlineReader {
     }
     .width('100%')
     .height('100%')
+    .focusable(true).defaultFocus(true).onKeyEvent((event: KeyEvent): boolean => this.turnKey(event))
     .backgroundColor(this.readerBackground())
 
   }

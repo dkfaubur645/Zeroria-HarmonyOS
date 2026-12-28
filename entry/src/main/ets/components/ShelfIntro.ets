@@ -86,18 +86,20 @@ export struct ShelfIntro {
             } else { JacketArt({title:book.title,compact:true}) }
           }.width(66).height(88).borderRadius(10).clip(true)
           Column({space:6}) {
-            Text('继续阅读  ·  ' + (i+1) + ' / ' + this.recent.length).fontSize(12)
+            Text(this.recent.length === 1 ? '继续阅读' : '继续阅读    ' + (i+1) + ' / ' + this.recent.length).fontSize(12)
               .fontWeight(FontWeight.Bold).fontColor(InkTheme.accent(this.tint))
             Text(book.title).fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary'))
               .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
-            Text(ShelfService.comicProgress(book)).fontSize(13).fontColor($r('app.color.ui_text_muted')).maxLines(1)
-            Progress({value:this.progress(book),total:100}).color(InkTheme.fill(this.tint))
-              .backgroundColor(InkTheme.soft(this.tint)).width('100%')
+            Text(ShelfService.comicPosition(book)).fontSize(13).fontColor($r('app.color.ui_text_muted')).maxLines(1)
+            if (ShelfService.comicPercent(book)) {
+              Progress({value:ShelfService.comicPercent(book),total:100}).color(InkTheme.fill(this.tint))
+                .backgroundColor(InkTheme.soft(this.tint)).width('100%')
+            }
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
           Stack() { InkIcon({symbol:20,side:20,tint:Color.White}) }
             .width(40).height(40).borderRadius(20).backgroundColor(InkTheme.fill(this.tint))
         }.width('100%').padding({left:14,right:14,top:10,bottom:10})
-        .backgroundColor($r('app.color.ui_surface')).borderRadius(20)
+        .linearGradient({angle:135,colors:[[InkTheme.soft(this.tint),0],[$r('app.color.ui_surface'),1]]}).borderRadius(20)
         .border({width:0.65,color:$r('app.color.ui_border')}).onClick(()=>this.show(book))
       },(b:BookRecord)=>b.id + ':' + b.updatedAt + ':' + b.currentPageIndex + ':' + this.recent.length)
     }.width('100%').height(112).indicator(false).loop(false)

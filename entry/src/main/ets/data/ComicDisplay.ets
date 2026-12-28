@@ -3,6 +3,11 @@ import { image } from '@kit.ImageKit';
 import { ComicOptions } from '../model/Models';
 
 export class ComicDisplay {
+  static quality(v: ComicOptions, source: string): number {
+    if (source === 'pixiv') return v.pixivQuality ?? v.quality;
+    if (source === 'mangadex') return (v.saver ?? (v.quality === 0)) ? 0 : 1;
+    return v.quality;
+  }
   static options(stored?: ComicOptions, fallback: number = 0): ComicOptions {
     const v = new ComicOptions();
     v.mode = stored && [0,1,2].includes(stored.mode) ? stored.mode : fallback === 1 ? 1 : 0;
@@ -17,7 +22,13 @@ export class ComicDisplay {
     v.trim = stored?.trim === true;
     v.quality = stored && [0,1,2].includes(stored.quality) ? stored.quality : 1;
     v.gap = stored && [0,6,10,14].includes(stored.gap) ? stored.gap : 6;
-    v.brightness = stored && Number.isFinite(stored.brightness) ? Math.max(20,Math.min(100,stored.brightness)) : 100;
+    v.windowLight = true;
+    v.brightness = !stored || !Number.isFinite(stored.brightness) || !stored.brightness ||
+      (!stored.windowLight && stored.brightness === 100) ? 0 :
+      Math.max(stored.windowLight ? 2 : 20,Math.min(100,stored.brightness));
+    v.pixivQuality = stored?.pixivQuality !== undefined && [0,1,2].includes(stored.pixivQuality) ?
+      stored.pixivQuality : v.quality;
+    v.saver = stored?.saver ?? v.quality === 0;
     v.volume = stored?.volume === true;
     v.speed = stored && [0,12,26,42].includes(stored.speed) ? stored.speed : 0;
     return v;

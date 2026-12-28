@@ -1,3 +1,4 @@
+import { InkDialog } from './InkDialog';
 import { InkIcon } from './InkIcon';
 import { InkTool, InkRow } from './InkControls';
 import { InkTheme } from '../data/InkTheme';
@@ -114,7 +115,7 @@ export struct SourceManager {
   }
 
   private reset(builtin: boolean): void {
-    this.getUIContext().showAlertDialog({
+    InkDialog.show(this.getUIContext(),{
       title: builtin ? '恢复内置书源？' : '回退到上一套规则？',
       message: '仅切换可用于新任务的规则，保留书架、阅读记录和书源勾选。',
       primaryButton: { value: '取消', action: (): void => {} },

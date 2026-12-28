@@ -1,3 +1,12 @@
+import { ShelfService } from '../data/ShelfService';
+import { TrialSession } from '../data/TrialSession';
+import { AvatarFiles } from '../data/AvatarFiles';
+import { OnboardingManager } from '../data/OnboardingManager';
+import { FeatureGuide } from '../data/FeatureGuide';
+import { ImportLog } from '../data/ImportLog';
+import { CatalogPreview, ChapterReference } from '../data/OnlineBookService';
+import { OnlineBookResult } from '../model/Models';
+
 import { preferences } from '@kit.ArkData';
 import { CloudIdentity } from '../data/CloudIdentity';
 import { Fanqie } from '../data/Fanqie';
@@ -30,6 +39,8 @@ import { EpubParser } from '../parser/EpubParser';
 
 import { ComicLibrary } from '../comic/ComicLibrary';
 import { ComicFixture } from './ComicFixture';
+import { ComicSchedule } from '../comic/ComicSchedule';
+import { workScheduler } from '@kit.BackgroundTasksKit';
 import { Pixiv } from '../comic/Pixiv';
 import { MangaDex } from '../comic/MangaDex';
 import { ComicMetadata } from '../comic/ComicMetadata';
@@ -57,6 +68,7 @@ export class Regression {
   // account, credential name or cleanup argument comes from the incoming want.
   static async cleanup(ctx: common.UIAbilityContext): Promise<void> {
     Regression.isolated(ctx);
+    await ComicSchedule.configure(ctx.abilityInfo.bundleName,false,false);
     const epochs = new Set<string>(['']);
     const root = LibraryStore.rootDir(ctx);
     if (fs.accessSync(root)) {
@@ -77,7 +89,7 @@ export class Regression {
       if (PrivateStore.get(key)) throw new Error('fixture credential');
     }
     Fanqie.clear();
-    for (const key of ['onboarding','plaza','discovery','fanqie_web_books','comic_links']) {
+    for (const key of ['onboarding','plaza','discovery','fanqie_web_books','comic_links','comic_visits']) {
       await preferences.deletePreferences(ctx,'qa_' + key);
     }
     for (const dir of [ctx.filesDir + '/qa_parity',ctx.cacheDir + '/qa_parity']) {
@@ -95,6 +107,82 @@ export class Regression {
     if (!LibraryStore.bookDirectory(ctx,'qa-1').startsWith(ctx.filesDir + '/qa_parity/')) throw new Error('Isolation');
     if (want.parameters?.parity === 'results') hilog.info(0x0000,'ZParity','%{public}s',Regression.results.slice(-24).join(' | '));
     const operation = String(want.parameters?.parity ?? '');
+    if (operation.startsWith('record-')) {
+      AppStorage.setOrCreate<string>('qaMotion',operation.slice(7));
+      return;
+    }
+    if (operation === 'mangaqa') {
+      AppStorage.setOrCreate<boolean>('qaComicFixtures',true);
+      setTimeout(async ():Promise<void> => {
+        try {
+          const w = await window.getLastWindow(ctx);
+          await w.getUIContext().getRouter().pushUrl({url:'pages/ComicHub'});
+        } catch (_) { Regression.report('mangaqa','route failed'); }
+      },550);
+    }
+    if (operation === 'comicGuide') FeatureGuide.replay(ctx,'comic');
+    if (operation === 'guideQA') FeatureGuide.replay(ctx,'all');
+    if (operation === 'introQA') OnboardingManager.replay(ctx);
+    if (operation === 'lessonQA') OnboardingManager.save(ctx,'MENU',true);
+    if (operation === 'lessonQA' || operation === 'verifyQA' || operation === 'guideQA') {
+      const s = LibraryStore.load(ctx);
+      const ms = s.dailyReading.reduce((n:number,row):number => n + row.readingMillis,0);
+      Regression.report(operation,'revision=' + s.revision + ' books=' + s.books.length + ' ms=' + ms +
+        ' notes=' + s.notes.length + ' imports=' + ImportLog.list(ctx).length +
+        ' step=' + (OnboardingManager.deferredReader(ctx)?.id ?? 'done'));
+    }
+    if (operation === 'avatarQA') {
+      const draft = Regression.fixture(ctx,ctx.cacheDir + '/qa_parity','picture.png');
+      AvatarFiles.crop(ctx,draft,1.6,0.3,0.1).then(async (file:string) => {
+        const pix = await AvatarFiles.preview(file);
+        const info = await pix.getImageInfo();
+        await pix.release();
+        const cleared = AvatarFiles.clear(ctx,[file]);
+        Regression.report(operation,info.size.width + 'x' + info.size.height + ' removed=' + cleared);
+      }).catch((e:Error) => Regression.report(operation,'error ' + e.message.slice(0,100)));
+    }
+    if (operation === 'thread') {
+      const snap = LibraryStore.load(ctx);
+      const b = snap.books.find((book:BookRecord):boolean => book.title === 'Harmony Roundtrip');
+      if (!b) return;
+      const rows = LibraryStore.loadChapters(b);
+      for (const i of [0,1]) {
+        const n = new NoteRecord();
+        n.id = i ? 'qa-android-reply' : 'qa-android-root';
+        n.syncId = n.id;
+        n.bookId = b.id;
+        n.chapterIndex = b.currentChapterIndex;
+        n.createdAt = 1000 + i;
+        n.updatedAt = n.createdAt;
+        n.selectedText = rows[n.chapterIndex].content.split('\n')[0].slice(0,24);
+        n.noteText = i ? '\u0001reply:43\u0001这是一条回复。' : '这是一条段落评论。';
+        if (!snap.notes.some((item:NoteRecord):boolean => item.id === n.id)) snap.notes.push(n);
+      }
+      LibraryStore.save(ctx,snap);
+      Regression.report(operation,'notes=' + snap.notes.length);
+    }
+    if (operation === 'trial' || operation === 'trialResume') {
+      const sample = new OnlineBookResult();
+      sample.sourceId = 'qa_fixture';
+      sample.sourceName = '本地回归';
+      sample.bookName = '赤壁赋';
+      sample.url = 'https://example.org/fixture';
+      const catalog = new CatalogPreview();
+      for (let i = 0; i < 2000; i++) {
+        const row = new ChapterReference();
+        row.title = '第 ' + (i + 1) + ' 章  ' + (i % 2 ? '水光接天' : '清风徐来');
+        row.url = sample.url + '/' + i;
+        catalog.chapters.push(row);
+      }
+      const entry = new NovelReading(ctx).recent().find((p):boolean => p.item.sourceId === 'qa_fixture');
+      const index = operation === 'trialResume' && entry ? catalog.chapters.findIndex((r):boolean => r.url === entry.link) : 0;
+      const trial = new TrialSession(sample,catalog,Math.max(0,index),operation === 'trialResume' ? entry?.scroll : 0,
+        operation === 'trialResume' ? entry?.page : 0);
+      window.getLastWindow(ctx).then(async (w:window.Window) => {
+        await w.getUIContext().getRouter().pushUrl({url:'pages/OnlineReader',params:{trialId:trial.offer()}});
+        Regression.report(operation,'index=' + trial.index + ' scroll=' + trial.scroll + ' page=' + trial.page);
+      }).catch(() => Regression.report(operation,'failed'));
+    }
     if (operation === 'displayqa' || operation === 'displayreset') {
       const app = ctx.getApplicationContext();
       const scale = ctx.config.fontSizeScale ?? 1;
@@ -153,8 +241,27 @@ export class Regression {
         ' latest=' + p.history[0]?.work.source + ' page=' + p.history[0]?.page + ' first=' + p.sources[0].key +
         ' queue=' + p.jobs[0]?.state + ' artists=' + p.artists.length);
     }
-    if (want.parameters?.parity === 'queue') {
-      new ComicFixture(ctx).queue(ctx).then((v: string) => Regression.report('queue',v)).catch((error: Error) => {
+    if (operation === 'schedule') {
+      const bundle = ctx.abilityInfo.bundleName;
+      ComicSchedule.configure(bundle,true,true).then(async (ok:boolean):Promise<void> => {
+        try {
+          const work = await workScheduler.getWorkStatus(ComicSchedule.ID);
+          Regression.report('schedule','accepted=' + ok + ' interval=' + work.repeatCycleTime +
+            ' wifi=' + (work.networkType === workScheduler.NetworkType.NETWORK_TYPE_WIFI));
+        } finally {
+          Regression.report('schedule','stopped=' + await ComicSchedule.configure(bundle,false,true));
+        }
+      }).catch(() => Regression.report('schedule','unavailable'));
+    }
+    if (operation === 'stress') {
+      Regression.stress(ctx).catch(() => Regression.report(operation,'failed'));
+    }
+    if (operation === 'restartQueue') {
+      new ComicFixture(ctx).restart(ctx).then((result:string) => Regression.report(operation,result))
+        .catch((e:Error) => Regression.report(operation,comicError(e)));
+    }
+    if (operation === 'queue' || operation === 'backgroundQueue') {
+      new ComicFixture(ctx).queue(ctx,operation === 'backgroundQueue').then((v: string) => Regression.report(operation,v)).catch((error: Error) => {
         const loc = error.stack?.match(/(?:ComicFixture|ComicQueue|ComicService|ComicLibrary)\.ets:\d+/g);
         Regression.report('queue',comicError(error) + ' ' + (loc ? loc.slice(0,4).join(' ') : ''));
       });
@@ -403,6 +510,41 @@ export class Regression {
     } catch (e) { Regression.report('protocol', 'failed ' + String(e.code)); }
     Regression.report('QA', 'books=' + s.books.length + ' notes=' + s.notes.length + ' bookmarks=' +
       s.bookmarks.length + ' tombstones=' + s.syncTombstones.length);
+  }
+
+  static async stress(ctx: common.UIAbilityContext): Promise<void> {
+    const sample = new LibrarySnapshot();
+    const book = new BookRecord();
+    book.id = 'qa-load';
+    book.chapterFilePath = ctx.cacheDir + '/qa_parity/long.json';
+    let start = Date.now();
+    for (let i = 0; i < 1000; i++) {
+      const item = new BookRecord();
+      item.title = '回归书籍' + (1000-i);
+      item.id = 'book-' + i;
+      item.fileType = 'txt';
+      sample.books.push(item);
+    }
+    const total = ShelfService.filter(sample,false).length;
+    const listTime = Date.now()-start;
+    start = Date.now();
+    const chapter = new ChapterRecord('大章节','清风徐来，水波不兴。'.repeat(50000));
+    LibraryStore.saveChapters(book.chapterFilePath,[chapter]);
+    const original = LibraryStore.loadChapters(book)[0];
+    const pos = TextAnchors.capture(original,420021);
+    const offset = TextAnchors.locate(original,pos);
+    const time = Date.now()-start;
+    start = Date.now();
+    const src = image.createImageSource(ctx.resourceManager.getRawFileContentSync('qa-large.png').buffer);
+    try {
+      const pixels = await src.createPixelMap();
+      const info = await pixels.getImageInfo();
+      Regression.report('stress','books=' + total + ' listMs=' + listTime + ' chars=' + original.content.length +
+        ' offset=' + offset + ' chapterMs=' + time + ' img=' + info.size.width + 'x' + info.size.height +
+        ' decodeMs=' + (Date.now()-start) + ' bytes=' + pixels.getPixelBytesNumber());
+      await new Promise<void>((ok) => setTimeout(ok,3000));
+      pixels.release();
+    } finally { src.release(); }
   }
 
   static seed(ctx: common.UIAbilityContext): void {

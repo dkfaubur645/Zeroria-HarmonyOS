@@ -1,3 +1,5 @@
+import { InkDialog } from '../components/InkDialog';
+import { TrialSession } from '../data/TrialSession';
 import { NovelDownloads, discoverySheet } from '../components/NovelDownloads';
 import { NovelReading, TrialPosition } from '../data/NovelReading';
 import { Fanqie } from '../data/Fanqie';
@@ -90,7 +92,6 @@ export struct OnlineSearch {
   }
 
   aboutToDisappear(): void {
-    this.closeTrial();
     this.stopSearch();
     this.previewToken?.cancel()
   }
@@ -257,101 +258,24 @@ export struct OnlineSearch {
   }
   private localReading?: NovelReading;
   private catalog: CatalogPreview = new CatalogPreview();
-  private readingToken?: OnlineDownloadCancelToken;
-  private trialScroller: Scroller = new Scroller();
   @State private recent: TrialPosition[] = [];
-  @State private trialIndex: number = -1;
-  @State private trialText: string = '';
-  @State private trialMessage: string = '';
-  @State private trialBusy: boolean = false;
   @State private partial: boolean = false;
   @State private retryIds: string[] = [];
   @State private scopeFanqie: boolean = false;
-  @State private trialFont: number = 19;
+  private openingTrial: boolean = false;
 
-  private closeTrial(): void {
-    this.saveTrial();
-    this.readingToken?.cancel();
-    this.trialIndex = -1;
-    this.trialText = '';
-    this.trialBusy = false;
-    this.trialMessage = '';
-  }
-
-  private saveTrial(): void {
-    const ref = this.catalog.chapters[this.trialIndex];
-    if (!ref || this.trialBusy || !this.trialText || !this.localReading) return;
+  private async readTrial(index: number, scroll: number = 0, page: number = 0): Promise<void> {
+    if (this.openingTrial || !this.catalog.chapters[index]) return;
+    this.openingTrial = true;
+    const trial = new TrialSession(this.candidate, this.catalog, index, scroll, page);
+    trial.refresh = (): void => { this.recent = this.localReading?.recent() ?? []; };
+    this.pick = false;
     try {
-      const offset = this.trialScroller.currentOffset().yOffset;
-      this.recent = this.localReading.remember(this.candidate,ref.title,ref.url,offset);
-    } catch (_) { /* The scroller is detached after a sheet closes. */ }
-  }
-
-  private async readTrial(index: number, scroll: number = 0): Promise<void> {
-    if (!this.service || !this.localReading || !this.catalog.chapters[index]) return;
-    this.saveTrial();
-    this.readingToken?.cancel();
-    const token = new OnlineDownloadCancelToken('已退出试读');
-    this.readingToken = token;
-    this.trialIndex = index;
-    this.trialBusy = true;
-    this.trialText = '';
-    this.trialMessage = '正在读取正文…';
-    try {
-      const text = await this.service.trial(this.candidate,this.catalog,index,token);
-      if (token.cancelled) return;
-      this.trialText = text;
-      this.trialMessage = '';
-      const ref = this.catalog.chapters[index];
-      try {
-        this.recent = this.localReading.remember(this.candidate,ref.title,ref.url,scroll);
-      } catch (_) { this.trialMessage = '阅读记录未能保存'; }
-      setTimeout((): void => {
-        if (!token.cancelled && this.trialIndex === index && this.pick) {
-          this.trialScroller.scrollTo({ xOffset: 0, yOffset: scroll, animation: false });
-        }
-      },100);
-    } catch (e) {
-      if (!token.cancelled) this.trialMessage = String(e.message).replace(/^(?:Error:\s*)+/,'') || '读取失败，可回到目录重试';
-    } finally { if (!token.cancelled) this.trialBusy = false; }
-  }
-
-  @Builder
-  private tryReading() {
-    Column({ space: 10 }) {
-      Row({space: 10}) {
-        Text('‹ 目录').fontColor(this.accent()).fontSize(16).padding(6).onClick(() => this.closeTrial())
-        Text(this.candidate.bookName).layoutWeight(1).fontColor($r('app.color.ui_text_secondary')).fontSize(14).maxLines(1)
-        Text('A−').padding(6).fontColor(this.accent()).onClick(() => { this.trialFont = Math.max(15,this.trialFont-2); })
-        Text('A+').padding(6).fontColor(this.accent()).onClick(() => { this.trialFont = Math.min(31,this.trialFont+2); })
-      }.width('100%').padding({ right: 24 })
-      Text(this.headings[this.trialIndex] ?? '').fontWeight(FontWeight.Bold).fontSize(21).maxLines(2)
-        .width('100%').fontColor($r('app.color.ui_text_primary'))
-      if (this.trialMessage) {
-        Text(this.trialMessage).fontColor($r('app.color.ui_text_secondary')).fontSize(14).maxLines(5)
-      }
-      if (this.trialBusy) {
-        LoadingProgress().width(34).height(34)
-        Blank()
-      } else if (this.trialText.length > 0) {
-        Scroll(this.trialScroller) {
-          Text(this.trialText).fontSize(this.trialFont).lineHeight(this.trialFont*1.85)
-            .fontColor($r('app.color.ui_text_primary')).width('100%').padding({top:8,bottom:36})
-        }.onScrollStop((): void => this.saveTrial()).width('100%').layoutWeight(1)
-          .align(Alignment.TopStart).scrollBar(BarState.Auto)
-      } else {
-        Button('重新读取').onClick(() => this.readTrial(this.trialIndex))
-        Blank()
-      }
-      Row({ space: 10 }) {
-        Button('上一章').height(38).layoutWeight(1).enabled(this.trialIndex>0 && !this.trialBusy)
-          .backgroundColor($r('app.color.ui_surface_button')).fontColor(this.accent())
-          .onClick(() => this.readTrial(this.trialIndex-1))
-        Text((this.trialIndex + 1) + ' / ' + this.headings.length).fontSize(13).fontColor($r('app.color.ui_text_secondary'))
-        Button('下一章').height(38).layoutWeight(1).enabled(this.trialIndex + 1 < this.headings.length && !this.trialBusy)
-          .backgroundColor(this.fill()).onClick(() => this.readTrial(this.trialIndex+1))
-      }.width('100%')
-    }.padding({left:22,right:22,top:20,bottom:18}).width('100%').height('100%')
+      await this.getUIContext().getRouter().pushUrl({ url: 'pages/OnlineReader', params: { trialId: trial.offer() } });
+    } catch (_) {
+      TrialSession.take(trial.key);
+      this.getUIContext().getPromptAction().showToast({ message: '试读未能打开，请重新选择章节' });
+    } finally { this.openingTrial = false; }
   }
 
   @Builder
@@ -369,7 +293,7 @@ export struct OnlineSearch {
 
   private clearHistory(recent: boolean): void {
     if (recent) {
-      this.getUIContext().showAlertDialog({
+      InkDialog.show(this.getUIContext(),{
         title: '清空在线阅读记录？', message: '仅移除本机的试读记录，书架和下载不受影响。',
         primaryButton: { value: '取消', action: (): void => {} },
         secondaryButton: { value: '清空', action: (): void => {
@@ -396,7 +320,6 @@ export struct OnlineSearch {
   }
 
   private async preview(result:OnlineBookResult, resume?: TrialPosition):Promise<void>{
-    this.closeTrial()
     this.catalog = new CatalogPreview();
     this.partial = false;
     this.showAllChapters = false;
@@ -427,7 +350,7 @@ export struct OnlineSearch {
         if (detail.partial) this.previewMessage = '仅最近 ' + names.length + ' 章可试读，未获取完整目录';
         if (resume) {
           const i = detail.chapters.findIndex((r: ChapterReference): boolean => r.url === resume.link && r.title === resume.chapter);
-          if (i >= 0) this.readTrial(i,resume.scroll);
+          if (i >= 0) this.readTrial(i,resume.scroll,Number.isSafeInteger(resume.page) ? resume.page : 0);
           else this.previewMessage = '原章节已变化，请重新选择，不会改写原记录';
         }
       }
@@ -713,9 +636,7 @@ export struct OnlineSearch {
     Column() {
       Column() {
         this.grip()
-        if (this.trialIndex >= 0) {
-          Column() { this.tryReading() }.width('100%').height(this.viewportHeight * 0.8)
-        } else if (this.previewing) {
+        if (this.previewing) {
           this.directory()
         } else if (this.selectedGroupIndex >= 0 && this.selectedGroupIndex < this.groups.length) {
           Column({ space: 10 }) {
@@ -896,7 +817,7 @@ export struct OnlineSearch {
   build() {
     Scroll(this.searchScroll) {
       Column() { this.searchBody() }
-        .width('100%').constraintSize({ maxWidth: 760 }).padding({ left: 18, right: 18, top: 28, bottom: 116 })
+        .width('100%').constraintSize({ maxWidth: 760 }).padding({ left: 18, right: 18, top: 2, bottom: 116 })
         .onAreaChange((_: Area, area: Area) => {
           const width = Number(area.width);
           const scale = this.getUIContext().px2vp(this.getUIContext().fp2px(16)) / 16;
@@ -907,7 +828,6 @@ export struct OnlineSearch {
       .backgroundColor($r('app.color.ui_background'))
       .onAreaChange((_: Area, area: Area) => { this.viewportHeight = Number(area.height); })
       .bindSheet($$this.pick, this.versions(), discoverySheet(SheetSize.FIT_CONTENT, () => {
-        this.closeTrial();
         this.previewToken?.cancel();
         this.previewing = false;
         this.showAllChapters = false;

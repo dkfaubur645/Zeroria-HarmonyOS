@@ -103,6 +103,33 @@ function merges() {
   console.log('OK field merge, position conflict, simultaneous note edits, stale deletion, local privacy options');
 }
 
+async function batches(){
+  const c=fresh(),server=new DavDouble(),s=new CloudSession(c,config('batch'),server,()=>true);
+  const rows=[novel(c,'left','A'),novel(c,'right','B')];
+  change(c,x=>x.books.push(...rows));
+  await run(s,'enable');
+  let view=await run(s,'upload',rows.map(b=>b.id),'once');
+  const ids=rows.map(b=>b.syncId),stamps=new Map(ids.map(id=>[id,CloudView.token(view.ledger.books.get(id))]));
+  const count=server.events().length;
+  const uploads=new Map(rows.map(b=>[b.id,stamps.get(b.syncId)]));
+  uploads.set(rows[1].id,'stale');
+  await assert.rejects(run(s,'upload',rows.map(b=>b.id),'sync',{stamps:uploads}),/重新确认/);
+  assert.equal(server.events().length,count);
+  assert.equal(s.offline().state.queued.length,0);
+  const stale=new Map(stamps);stale.set(ids[1],'stale');
+  await assert.rejects(run(s,'trash',ids,'cloud',{stamps:stale}));
+  assert.equal(server.events().length,count);
+  view=await run(s,'trash',ids,'cloud',{stamps});
+  const trash=new Map(ids.map(id=>[id,view.ledger.books.get(id).trash.id]));
+  const bad=new Map(trash);bad.set(ids[1],trash.get(ids[0]));
+  await assert.rejects(run(s,'restore',ids,'',{stamps:bad}));
+  assert.equal(server.events().length,count+2);
+  view=await run(s,'restore',ids,'',{stamps:trash});
+  assert.equal(view.device().selected.size,0);
+  assert.ok(ids.every(id=>!view.ledger.books.get(id).trash));
+  assert.equal(S.load(c).books.length,2);
+  console.log('OK batch confirmations check each book before the first write, restore does not reassign devices');
+}
 async function session(){
   const c=fresh(), server=new DavDouble(), local=config('reader'), account=CloudIdentity.account(local);
   let wifi=true;
@@ -238,5 +265,5 @@ async function session(){
   view=await run(peer(),'enable');assert.notEqual(view.me,oldDevice);assert.equal(view.device().selected.size,0);
   console.log('OK legacy selective migration, byte-for-byte preservation, settings consent, statistic deduplication, fresh identity on restore');
 }
-(async()=>{try{merges();await transport();await session();}finally{allContexts.forEach(c=>c.cleanup());}})()
+(async()=>{try{merges();await transport();await batches();await session();}finally{allContexts.forEach(c=>c.cleanup());}})()
 .catch(err=>{console.error(err);process.exitCode=1;});

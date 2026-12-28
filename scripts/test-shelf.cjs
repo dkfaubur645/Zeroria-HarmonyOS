@@ -31,11 +31,15 @@ assert.equal(D.percent(150000,1),100);
 assert.equal(D.percent(60000,0),0);
 const savedComic=Object.assign(new BookRecord(),{fileType:'cbz',totalChapters:3,currentChapterIndex:2});
 assert.equal(S.comicProgress(savedComic),'第 3 / 3 页');
+assert.equal(S.comicPosition(savedComic),'本地漫画 · 第 3 页');
+assert.equal(S.comicPercent(savedComic),100);
 savedComic.totalChapters=2;
 savedComic.currentChapterIndex=1;
 savedComic.currentPageIndex=1;
 savedComic.subscription={currentId:'two',issues:[{pages:1},{pages:4}]};
 assert.equal(S.comicProgress(savedComic),'第 2 话 · 2 / 4 页');
+assert.equal(S.comicPosition(savedComic),'第 2 话 · 第 2 页');
+assert.equal(S.comicPercent(savedComic),50);
 assert.equal(S.countLabel(savedComic),'2 话');
 assert.equal(S.countLabel(Object.assign(new BookRecord(),{fileType:'txt',totalChapters:9})),'9章');
 (async()=>{

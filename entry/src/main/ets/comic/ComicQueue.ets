@@ -1,4 +1,5 @@
-import { connection } from '@kit.NetworkKit';
+import { ComicSchedule } from './ComicSchedule';
+import { TransferLease } from '../data/TransferLease';
 import { ComicService } from './ComicService';
 import { ComicJob, ComicIssue, ComicProfile, ComicWork, ComicSheet, comicError, comicKey } from './Comics';
 
@@ -6,13 +7,13 @@ export class ComicQueue {
   private static active: boolean = false;
   private service: ComicService;
   changed: () => void = () => {};
-  constructor(service: ComicService) { this.service = service; }
+  constructor(service: ComicService) { this.service = service.forDownloads(); }
 
-  private static wireless(): boolean {
-    try {
-      const net = connection.getNetCapabilitiesSync(connection.getDefaultNetSync());
-      return net.bearerTypes.includes(connection.NetBearType.BEARER_WIFI);
-    } catch (_) { return false; }
+  private background: boolean = false;
+  private static rerun?: ComicQueue;
+
+  private canContinue(): boolean {
+    return this.background || AppStorage.get<boolean>('appInForeground') !== false;
   }
 
   private static same(a: ComicJob,b: ComicJob): boolean {
@@ -34,6 +35,7 @@ export class ComicQueue {
       row.message = message;
     });
     this.changed();
+    AppStorage.setOrCreate<number>('comicQueueChange', Date.now());
   }
 
   enqueue(work: ComicWork,issues: ComicIssue[],permission: boolean): void {
@@ -54,6 +56,31 @@ export class ComicQueue {
       }
     });
     this.changed();
+  }
+
+  batch(jobs: ComicJob[], operation: string): void {
+    if (!['pause','resume','remove'].includes(operation) || !jobs.length) return;
+    const selected: ComicJob[] = [];
+    this.service.library.update((profile: ComicProfile): void => {
+      for (const j of jobs) {
+        const row = profile.jobs.find((item):boolean => ComicQueue.same(item,j));
+        if (!row || !['komga','pixiv'].includes(row.key.split(':')[0])) {
+          throw new Error('所选任务已变化，请重新选择');
+        }
+        selected.push(row);
+      }
+      for (const row of selected) {
+        if (row.state === '已保存') continue;
+        row.paused = operation !== 'resume';
+        row.state = row.paused ? '已暂停' : '等待';
+        row.message = '';
+      }
+    });
+    try {
+      if (operation === 'remove') {
+        for (const row of selected) this.remove(row);
+      }
+    } finally { this.changed(); }
   }
 
   pause(job: ComicJob,value: boolean): void {
@@ -93,16 +120,34 @@ export class ComicQueue {
   }
 
   async run(): Promise<void> {
-    if (ComicQueue.active) return;
+    if (ComicQueue.active) { ComicQueue.rerun = this; return; }
     ComicQueue.active = true;
     try {
-      for (const job of this.service.library.profile().jobs) {
-        if (job.paused || !['等待','保存中','等待无线网络'].includes(job.state)) continue;
-        if (AppStorage.get<boolean>('appInForeground') === false) return;
-        try { await this.download(job); }
-        catch(e) { this.status(job,'需重试',comicError(e)); }
+      const jobs = this.service.library.profile().jobs.filter((job: ComicJob): boolean =>
+        !job.paused && ['等待','保存中','等待无线网络','等待网络','等待前台'].includes(job.state));
+      if (!jobs.length || !this.canContinue()) return;
+      if (!this.service.library.profile().wifi || ComicSchedule.wifi()) {
+        this.background = await TransferLease.acquire(this.service.host);
       }
-    } finally { ComicQueue.active = false; this.changed(); }
+      for (const job of jobs) {
+        const current = this.get(job);
+        if (!current || current.paused || current.state === '已保存') continue;
+        if (!this.canContinue()) { this.status(current,'等待前台','系统未允许持续传输'); return; }
+        try { await this.download(current); }
+        catch(e) {
+          const message = comicError(e);
+          this.status(current, /网络|超时|连接/.test(message) ? '等待网络' : '需重试',message);
+        }
+      }
+    } finally {
+      if (this.background) await TransferLease.release();
+      this.background = false;
+      ComicQueue.active = false;
+      const pending = ComicQueue.rerun;
+      ComicQueue.rerun = undefined;
+      if (pending) pending.run().catch(() => {});
+      this.changed();
+    }
   }
 
   private async download(job: ComicJob): Promise<void> {
@@ -111,24 +156,31 @@ export class ComicQueue {
     if (!sub || !sub.issues.some((i: ComicIssue): boolean => i.id === job.issue.id)) throw new Error('收藏目录已改变');
     const w = sub.work;
     this.service.check(w);
-    if (library.profile().wifi && !ComicQueue.wireless()) { this.status(job,'等待无线网络'); return; }
+    if (library.profile().wifi && !ComicSchedule.wifi()) { this.status(job,'等待无线网络'); return; }
     if (w.source === 'komga') await this.service.personal(w.source,w.scope).authorize(job.issue.id);
     else if (w.source !== 'pixiv') throw new Error('该来源未授权离线保存');
     const sheets = await this.service.sheets(w,job.issue);
     if (job.pages && job.pages !== sheets.length) throw new Error('页数已变化，请确认后重新创建离线任务');
     job.pages = sheets.length;
-    job.completed = 0;
+    job.completed = Math.min(job.completed,job.pages);
     this.status(job,'保存中');
     for (let i = 0; i < sheets.length; i++) {
       const entry = this.get(job);
       if (!entry || entry.paused) return;
-      if (AppStorage.get<boolean>('appInForeground') === false) { this.status(job,'等待'); return; }
-      if (library.profile().wifi && !ComicQueue.wireless()) { this.status(job,'等待无线网络'); return; }
+      if (!this.canContinue()) { this.status(job,'等待前台','系统未允许持续传输'); return; }
+      if (library.profile().wifi && !ComicSchedule.wifi()) { this.status(job,'等待无线网络'); return; }
       const key = ComicService.key(w,job.issue,i);
-      if (!this.service.cache.find(w.source,key,true)) await this.service.storePage(w,job.issue,sheets[i],i);
-      if (!this.get(job)) { this.service.cache.removeSaved(w.source,key); return; }
-      job.completed = i + 1;
-      if (job.completed % 3 === 0 || job.pages === job.completed) this.status(job,'保存中');
+      if (!this.service.cache.find(w.source,key,true)) {
+        if (job.completed > i) { job.completed = i; this.status(job,'保存中'); }
+        await this.service.storePage(w,job.issue,sheets[i],i);
+      }
+      const active = this.get(job);
+      if (!active) { this.service.cache.removeSaved(w.source,key); return; }
+      if (job.completed <= i) {
+        job.completed = i + 1;
+        this.status(job,'保存中');
+      }
+      if (active.paused) return;
     }
     if (job.pages < 1 || job.completed !== job.pages) throw new Error('缺少页面，请重试');
     this.status(job,'已保存');

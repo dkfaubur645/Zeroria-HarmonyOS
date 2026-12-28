@@ -11,6 +11,22 @@ export class ShelfService {
     return book.totalChapters + (book.subscription ? ' 话' : ' 页');
   }
 
+  // The resume card tracks pages in the current issue, not the issue number.
+  static comicPercent(book: BookRecord): number {
+    const count = book.subscription ? book.subscription.issues[book.currentChapterIndex]?.pages ?? 0 : book.totalChapters;
+    if (count <= 0) return 0;
+    const page = book.subscription ? book.currentPageIndex : book.currentChapterIndex;
+    return Math.min(100,Math.round(100 * (Math.max(0,page)+1) / count));
+  }
+
+  static comicPosition(book: BookRecord): string {
+    if (book.finishedAt) return '已读完';
+    if (!book.subscription) return '本地漫画 · 第 ' + (book.currentChapterIndex+1) + ' 页';
+    const issue = book.subscription.issues[book.currentChapterIndex];
+    const label = issue?.number || String(book.currentChapterIndex+1);
+    return '第 ' + label + ' 话 · 第 ' + (book.currentPageIndex+1) + ' 页';
+  }
+
   static comicProgress(book: BookRecord): string {
     if (book.finishedAt > 0) return '已读完 · ' + ShelfService.countLabel(book);
     const index = Math.min(Math.max(book.currentChapterIndex,0),Math.max(0,book.totalChapters-1));

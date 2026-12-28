@@ -34,12 +34,15 @@ test('both text readers use the same Android progress, brightness and action tra
   assert.match(fs.readFileSync(path.join(root,'entry/src/main/ets/pages/OnlineReader.ets'),'utf8'), /ReaderTray\(\{/);
   assert.match(tray,/Progress\(\{ value: this\.progress/);
   assert.match(tray,/\.accessibilityText\('阅读亮度'\)/);
-  assert.match(tray,/setWindowBrightness\(value \/ 100\)/);
+  assert.match(tray,/setWindowBrightness\(value === 0 \? -1 : Math\.max\(0\.02,value \/ 100\)\)/);
+  assert.match(tray,/getSync\('novelLight',0\)/);
+  assert.match(tray,/putSync\('novelLight',this\.light\)/);
   assert.match(tray,/if \(this\.adjusted\) this\.hostWindow\?\.setWindowBrightness\(this\.priorLight\)/);
   assert.match(tray,/\.borderRadius\(22\)/);
   assert.match(tray,/this\.bookmarked \? '已收藏' : '收藏'/);
   assert.match(tray,/\.accessibilitySelected\(this\.active\(index\)\)/);
-  assert.deepEqual(Array.from(tray.matchAll(/this\.tool\((\d),(\d+)\)/g),m=>[+m[1],+m[2]]),[[1,11],[0,22],[4,11],[3,13]]);
+  assert.deepEqual(Array.from(tray.matchAll(/this\.tool\((\d),(\d+)\)/g),m=>[+m[1],+m[2]]),[[1,10],[1,11],[0,22],[4,11],[3,13]]);
+  assert.match(tray,/this\.trial \? '返回搜索' : '网页模式'/);
   assert.match(tray,/if \(this\.comic\) \{ this\.tool\(4,11\) \}/);
   assert.match(tray,/this\.action\(2\)/);
 });
@@ -205,7 +208,7 @@ test('both page modes complete on the animation callback and an interrupted turn
     assert.equal(calls[2].duration,180);
     calls[2].onFinish();
     assert.equal(commits,1);
-    const site=Object.assign(readerMethods(online,['turnPage','slideOffset'],{curves}),{
+    const site=Object.assign(readerMethods(online,['turnPage','slideOffset','rememberTrial'],{curves}),{
       curl,pageIndex:1,pages:['A','B','C'],fromPage:-1,turnTicket:0,viewportWidth:400,getUIContext:reader.getUIContext
     });
     site.turnPage(1-direction);
@@ -231,6 +234,9 @@ test('comic options round-trip legacy fields and the four modes retain direction
   assert.equal(ComicDisplay.fitScale(2,1000,800,400,400),0.5);
   assert.equal(ComicDisplay.fitScale(3,1000,800,400,800),1);
   assert.equal(ComicDisplay.fitScale(1,0,0,400,800),0);
+  assert.match(manga,/ComicBars\(\{title:this\.title/);
+  assert.match(fs.readFileSync(path.join(root,'entry/src/main/ets/pages/Index.ets'),'utf8'),
+    /ComicBars\(\{title:this\.currentBookTitle\(\)/);
   assert.match(manga,/padding\(\{left:14,right:14,bottom:36\}\)/);
   assert.match(manga,/this\.tool\('设置',13,'settings'\)[\s\S]*this\.tool\('模式',19,'mode'\)[\s\S]*this\.tool\('目录',22,'contents'\)/);
 });

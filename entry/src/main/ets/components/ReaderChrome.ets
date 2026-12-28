@@ -1,3 +1,4 @@
+import { preferences } from '@kit.ArkData';
 import { batteryInfo } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { window, UIContext } from '@kit.ArkUI';
@@ -16,6 +17,20 @@ export const READER_HIGHLIGHT: string = '#CDD3E1';
 export class ReaderFullscreen {
   private host?: window.Window;
   private visible: boolean = false;
+  private showStatus: boolean = false;
+  private styled: boolean = false;
+
+  controls(visible: boolean): void {
+    this.showStatus = visible;
+    if (this.visible && this.host) {
+      if (visible) {
+        this.host.setWindowSystemBarProperties({statusBarContentColor:'#FFFFFF',statusBarColor:'#FF262B3A'}).catch(() => {});
+        this.styled = true;
+      }
+      this.host.setWindowSystemBarEnable(visible ? ['status','navigation'] : ['navigation']).catch(() => {});
+    }
+  }
+
   private priorFullLayout: boolean = false;
 
   async enter(context: UIContext): Promise<void> {
@@ -26,12 +41,18 @@ export class ReaderFullscreen {
       this.priorFullLayout = host.getWindowProperties().isLayoutFullScreen;
       this.host = host;
       if (!this.priorFullLayout) await host.setWindowLayoutFullScreen(true);
-      if (this.visible) await host.setWindowSystemBarEnable(['navigation']);
+      if (this.visible) this.controls(this.showStatus);
     } catch (_) { /* Multi-window mode can keep the system controls visible. */ }
   }
 
   leave(): void {
     this.visible = false;
+    if (this.styled) {
+      const dark = AppStorage.get<boolean>('systemDarkMode') ?? false;
+      this.host?.setWindowSystemBarProperties({ statusBarContentColor:dark ? '#FFFFFF' : '#202027',
+        statusBarColor:dark ? '#121317' : '#F5F5F7' }).catch(() => {});
+      this.styled = false;
+    }
     this.host?.setWindowSystemBarEnable(['status','navigation']).catch(() => {});
     if (!this.priorFullLayout) this.host?.setWindowLayoutFullScreen(false).catch(() => {});
     this.host = undefined;
@@ -74,7 +95,9 @@ export struct ReaderTopBar {
   back: () => void = () => {};
   private fullscreen: ReaderFullscreen = new ReaderFullscreen();
 
-  aboutToAppear(): void { this.fullscreen.enter(this.getUIContext()); }
+  @Prop @Watch('applyStatus') systemStatus: boolean = false;
+  private applyStatus(): void { this.fullscreen.controls(this.systemStatus); }
+  aboutToAppear(): void { this.applyStatus(); this.fullscreen.enter(this.getUIContext()); }
   aboutToDisappear(): void { this.fullscreen.leave(); }
 
   build() {
@@ -102,10 +125,12 @@ export struct ReaderTray {
   @Prop canNext: boolean = false;
   @Prop bookmarked: boolean = false;
   @Prop online: boolean = false;
+  @Prop trial: boolean = false;
   @Prop comic: boolean = false;
   @Prop favorite: boolean = false;
   @Prop compact: boolean = false;
-  @State private light: number = 50;
+  @State private light: number = 0;
+  private pref?: preferences.Preferences;
   private hostWindow?: window.Window;
   private priorLight: number = -1;
   private adjusted: boolean = false;
@@ -114,6 +139,7 @@ export struct ReaderTray {
   action: (index: number) => void = () => {};
 
   aboutToAppear(): void {
+    if (this.comic) return;
     this.mounted = true;
     this.attachWindow();
   }
@@ -125,7 +151,9 @@ export struct ReaderTray {
       if (!this.mounted) return;
       this.priorLight = host.getWindowProperties().brightness;
       this.hostWindow = host;
-      if (this.priorLight >= 0) this.light = Math.round(this.priorLight * 100);
+      this.pref = preferences.getPreferencesSync(ctx,{name:'plaza'});
+      const saved = this.pref.getSync('novelLight',0) as number;
+      if (saved >= 2 && saved <= 100) this.changeLight(saved);
     } catch (_) { /* An embedded window may not expose brightness. */ }
   }
 
@@ -134,13 +162,17 @@ export struct ReaderTray {
     if (!host || !this.mounted) return;
     this.adjusted = true;
     this.light = value;
-    host.setWindowBrightness(value / 100).catch(() => {
-      if (this.mounted) this.light = this.priorLight < 0 ? 50 : Math.round(this.priorLight * 100);
+    host.setWindowBrightness(value === 0 ? -1 : Math.max(0.02,value / 100)).catch(() => {
+      if (this.mounted) this.light = this.priorLight < 0 ? 0 : Math.round(this.priorLight * 100);
     });
   }
 
   aboutToDisappear(): void {
     this.mounted = false;
+    if (this.adjusted) {
+      this.pref?.putSync('novelLight',this.light);
+      this.pref?.flush().catch(() => {});
+    }
     if (this.adjusted) this.hostWindow?.setWindowBrightness(this.priorLight).catch(() => {});
     this.hostWindow = undefined;
   }
@@ -152,7 +184,7 @@ export struct ReaderTray {
   private label(index: number): string {
     if (index === 0) return '目录';
     if (index === 1) {
-      if (this.online) return '网页模式';
+      if (this.online) return this.trial ? '返回搜索' : '网页模式';
       if (this.comic) return this.bookmarked ? '已书签' : '书签';
       return this.bookmarked ? '已收藏' : '收藏';
     }
@@ -171,8 +203,8 @@ export struct ReaderTray {
           .textOverflow({overflow:TextOverflow.Ellipsis})
       }.justifyContent(FlexAlign.Center).width('100%')
     }.layoutWeight(1).height(this.compact ? 52 : 64).padding(0).borderRadius(14)
-      .enabled(!(this.online && index === 1))
       .backgroundColor(this.active(index) ? READER_HIGHLIGHT : READER_CONTROL)
+      .id('guide_reader_' + index)
       .accessibilityText(this.label(index)).accessibilitySelected(this.active(index))
       .onClick(() => this.action(index))
       .gesture(LongPressGesture().onAction(() => {
@@ -199,15 +231,17 @@ export struct ReaderTray {
       if (this.pageLabel.length > 0 && !this.compact) {
         Text(this.pageLabel).fontSize(12).fontColor('#EEEEF2').margin({top:-6})
       }
+      if (!this.comic) {
       Row() {
-        Text('亮度').fontSize(14).fontColor('#EEEEF2').margin({left:10,right:6})
-        Slider({value:this.light,min:2,max:100,step:1}).layoutWeight(1).trackThickness(4)
+        Text(this.light === 0 ? '跟随系统' : '亮度 ' + this.light + '%').fontSize(14).fontColor('#EEEEF2').margin({left:10,right:6})
+        Slider({value:this.light,min:0,max:100,step:1}).layoutWeight(1).trackThickness(4)
           .selectedColor(READER_HIGHLIGHT).trackColor(READER_TRACK).blockColor(READER_HIGHLIGHT)
           .blockSize({width:12,height:12}).accessibilityText('阅读亮度')
-          .onChange((value: number) => this.changeLight(value))
+          .onChange((value: number) => this.changeLight(value < 2 ? 0 : value))
       }.width('100%').height(this.compact ? 36 : 48)
+      }
       Row({space:6}) {
-        this.tool(1,11)
+        if (this.online) { this.tool(1,10) } else { this.tool(1,11) }
         this.tool(0,22)
         if (this.comic) { this.tool(4,11) }
         this.tool(3,13)
@@ -231,6 +265,26 @@ export struct ReaderSettingsSheet {
   @Prop curl: boolean = false;
   @Prop online: boolean = false;
   @Prop canSplit: boolean = false;
+  @StorageLink('readerVolume') private volume: boolean = false;
+  @StorageLink('readerFollowSystem') private follow: boolean = false;
+
+  private toggleReader(key: string, enabled: boolean): void {
+    if (key === 'readerVolume') this.volume = enabled;
+    else this.follow = enabled;
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const db = preferences.getPreferencesSync(context,{name:'plaza'});
+    db.putSync(key,enabled);
+    db.flush().catch(() => {});
+  }
+
+  @Builder
+  private readerSwitch(label: string, key: string) {
+    Row() {
+      Text(label).layoutWeight(1).fontSize(15).fontColor(Color.White)
+      Toggle({type:ToggleType.Switch,isOn:key === 'readerVolume' ? this.volume : this.follow}).selectedColor('#6079A9').accessibilityText(label)
+        .onChange((on:boolean) => this.toggleReader(key,on))
+    }.width('100%').height(46)
+  }
   change: (key: string, value: number) => void = () => {};
   done: () => void = () => {};
 
@@ -312,6 +366,8 @@ export struct ReaderSettingsSheet {
             this.option('font',1,'衬线')
             this.option('font',2,'等宽')
           }.width('100%')
+          this.readerSwitch('音量键翻页','readerVolume')
+          this.readerSwitch('阅读主题跟随系统','readerFollowSystem')
           this.heading('阅读纸张')
           Row({space:6}) {
             this.option('theme',0,'浅色')
@@ -338,7 +394,7 @@ export struct ReaderSettingsSheet {
               .borderRadius(14).backgroundColor(READER_CONTROL).fontColor(Color.White)
               .enabled(this.canSplit).onClick(() => this.change('split',0))
           } else {
-            Text('在线阅读不会保存书签、笔记和进度，下载到书架后可使用完整本地阅读功能。')
+            Text('从书源试读时会保存最近阅读位置。加入书架后可使用书签和笔记。')
               .fontSize(12).fontColor('#DADBE3').width('100%').margin({top:12})
           }
         }.width('100%').padding({left:3,right:3,bottom:14})

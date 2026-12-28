@@ -20,7 +20,9 @@ export default function interfaceParityTest() {
         if (item.topic === 'comic') reader++;
         keys.add(item.id);
       }
-      expect(reader).assertEqual(3);
+      expect(reader).assertEqual(5);
+      const targets = FeatureGuide.ITEMS.filter((i):boolean => i.topic === 'comic').map((i):string => i.target);
+      expect(targets.join(',')).assertEqual('guide_comic_center,guide_comic_slider,guide_comic_mode,guide_comic_settings,guide_comic_contents');
       expect(keys.size).assertEqual(FeatureGuide.ITEMS.length);
       expect(FeatureGuide.owns('MENU')).assertFalse();
     });
@@ -43,6 +45,18 @@ export default function interfaceParityTest() {
         }
       }
     });
+    it('distinguishesLegacyPaperDimmingFromWindowBrightness',0,() => {
+      const old = new ComicOptions();
+      old.brightness = 100;
+      expect(ComicDisplay.options(old).brightness).assertEqual(0);
+      old.brightness = 65;
+      expect(ComicDisplay.options(old).brightness).assertEqual(65);
+      old.windowLight = true;
+      old.brightness = 100;
+      expect(ComicDisplay.options(old).brightness).assertEqual(100);
+      old.brightness = 0;
+      expect(ComicDisplay.options(old).brightness).assertEqual(0);
+    });
     it('keepsOldLayoutsWhileNormalizingUnsupportedComicPreferences',0,() => {
       const old = new ComicOptions();
       old.brightness = 0;
@@ -50,7 +64,10 @@ export default function interfaceParityTest() {
       old.quality = 9;
       const normalized = ComicDisplay.options(old,1);
       expect(normalized.mode).assertEqual(1);
-      expect(normalized.brightness).assertEqual(20);
+      expect(normalized.brightness).assertEqual(0);
+      expect(normalized.windowLight).assertTrue();
+      old.brightness = -1;
+      expect(ComicDisplay.options(old).brightness).assertEqual(20);
       expect(normalized.quality).assertEqual(1);
       expect(old.mode).assertEqual(99);
     });

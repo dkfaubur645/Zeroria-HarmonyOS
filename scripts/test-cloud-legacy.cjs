@@ -41,9 +41,10 @@ Client.prototype.request=async function(verb,key,body,depth,destination,conditio
     files.set(key,body.slice());return reply(201);
   }
   if(verb==='MOVE') {
-    assert.equal(destination,this.urlFor(history));
-    assert.ok(key.startsWith(history+'.cache-'));
-    files.set(history,files.get(key));files.delete(key);return reply(201);
+    const backup=key.startsWith(history+'.cache-')?history:root+'history/previous-comics.json';
+    assert.equal(destination,this.urlFor(backup));
+    assert.ok(key.startsWith(backup+'.cache-'));
+    files.set(backup,files.get(key));files.delete(key);return reply(201);
   }
   assert.fail('Unexpected action '+verb);
 };
@@ -99,6 +100,46 @@ async function main(){
     assert.equal(synced.books.length,1);
     assert.equal(S.loadChapters(synced.books[0])[0].content,'旧清单兼容测试');
   } finally {other.cleanup();}
+  const comicPath=root+'comics.json';
+  const beforeComic=await service.preview(own);
+  const comicBytes=encode({...comic,tombstones:[],books:[{...comic.books[0],updatedAt:7}]});
+  const localNovel=S.load(c).books.find(b=>b.fileType==='txt');
+  files.set(comicPath,encode({...comic,books:[],tombstones:[
+    {type:'book',syncId:localNovel.syncId,deletedAt:Date.now()+10}]}));
+  await assert.rejects(service.preview(own),/编号冲突/);
+  assert.ok(S.load(c).books.some(b=>b.id===localNovel.id));
+  files.set(comicPath,comicBytes);
+  await assert.rejects(service.sync(own,beforeComic),/漫画清单已变化/);
+  const withComic=await service.sync(own,await service.preview(own));
+  assert.equal(withComic.books.find(b=>b.syncId==='public-comic').subscription.work.id,'1');
+  assert.ok(!JSON.parse(C.text(files.get(manifest))).books.some(b=>b.fileType==='remote-manga'));
+  const edit=withComic.books.find(b=>b.syncId==='public-comic');
+  edit.title='本机重命名'; edit.syncUpdatedAt=Date.now();S.save(c,withComic);
+  await service.sync(own,await service.preview(own));
+  assert.equal(JSON.parse(C.text(files.get(comicPath))).books[0].title,'本机重命名');
+  assert.deepEqual(files.get(root+'history/previous-comics.json'),comicBytes);
+  const otherLibrary=context();
+  try {
+    const local=S.load(otherLibrary),copy=Object.assign(new BookRecord(),{
+      id:'local',syncId:'fresh-id',title:'本地小说',fileType:'txt',totalChapters:1,currentPageIndex:2,createdAt:1});
+    copy.chapterFilePath=S.generation(otherLibrary,copy.id)+'/chapters.json';
+    S.saveChapters(copy.chapterFilePath,[new ChapterRecord('独立','本机不同正文')]);
+    local.books.push(copy);S.save(otherLibrary,local);
+    const otherService=new D(otherLibrary),review=await otherService.preview(own);
+    assert.equal(review.conflicts.length,1);
+    await assert.rejects(otherService.sync(own,review),/同名书进度/);
+    review.conflicts[0].choice='local';
+    const merged=await otherService.sync(own,review);
+    const both=merged.books.filter(x=>x.fileType==='txt');
+    assert.deepEqual(both.map(x=>x.currentPageIndex),[2,2]);
+    assert.deepEqual(both.map(x=>S.loadChapters(x)[0].content),['本机不同正文','旧清单兼容测试']);
+    assert.equal((await otherService.preview(own)).conflicts.length,0);
+  } finally {otherLibrary.cleanup();}
+  const loaded=S.load(c);
+  service.disconnect();
+  assert.deepEqual(S.load(c),loaded);
+  assert.equal(service.loadConfig().password,'');
+  console.log('OK v1 comic preview, independent history, manual progress with both originals, local disconnect');
   const sentinel=files.get(manifest);
   CloudIdentity.choose(CloudIdentity.account(own));
   await assert.rejects(service.sync(own,ready),/已启用/);

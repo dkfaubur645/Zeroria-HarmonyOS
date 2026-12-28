@@ -17,7 +17,7 @@ export struct ComicReader {
   @Prop gap: number = 6;
   @Prop fitMode: number = -1;
   @Prop showPage: boolean = true;
-  @Prop lightLevel: number = 100;
+  @Prop @Watch('applyWindow') lightLevel: number = 0;
   @Prop quality: number = 1;
   @Prop trim: boolean = false;
   @Prop volume: boolean = false;
@@ -62,6 +62,8 @@ export struct ComicReader {
   }
   private stage?: window.Window;
   private priorRotation: window.Orientation = window.Orientation.UNSPECIFIED;
+  private priorLight: number = -1;
+  private appliedLight: number = -1;
   private priorAwake: boolean = false;
   private adjustedRotation: boolean = false;
   private adjustedAwake: boolean = false;
@@ -72,6 +74,8 @@ export struct ComicReader {
       const stage = await window.getLastWindow(ctx);
       if (!this.visible) return;
       this.stage = stage;
+      this.priorLight = stage.getWindowProperties().brightness;
+      this.appliedLight = this.priorLight;
       this.priorAwake = stage.getWindowProperties().isKeepScreenOn;
       this.priorRotation = stage.getPreferredOrientation();
       this.applyWindow();
@@ -81,6 +85,11 @@ export struct ComicReader {
   private applyWindow(): void {
     const stage = this.stage;
     if (!stage) return;
+    const light = !this.visible ? this.priorLight : this.lightLevel <= 0 ? -1 : Math.max(0.02,this.lightLevel / 100);
+    if (light !== this.appliedLight) {
+      this.appliedLight = light;
+      stage.setWindowBrightness(light).catch(() => { this.appliedLight = this.priorLight; });
+    }
     const rotation = this.visible && this.rotation ? this.rotation as window.Orientation : this.priorRotation;
     const awake = this.priorAwake || (this.visible && this.keepAwake);
     if (this.adjustedRotation || rotation !== this.priorRotation) {
@@ -344,11 +353,6 @@ export struct ComicReader {
           if (this.readMode !== 2 || Math.floor(this.chapterIndex/2) !== Math.floor(next/2)) this.commitPage(next);
           if (next+(this.readMode === 2 ? 2 : 1) >= this.chapters.length) this.onReachEnd();
         })
-      }
-
-      if (this.lightLevel < 100) {
-        Column().width('100%').height('100%').backgroundColor(Color.Black)
-          .opacity(1-this.lightLevel/100).hitTestBehavior(HitTestMode.None)
       }
 
       if (this.showPage) {

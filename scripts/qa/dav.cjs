@@ -3,6 +3,14 @@ const assert=require('node:assert/strict');
 const {execFileSync}=require('node:child_process');
 const {load,kits}=require('./runtime.cjs');
 const {WebDavClient}=load('data/WebDavSyncService');
+// Map the SDK's streaming transport to the existing byte-preserving DAV double.
+// Only the transport is doubled. Hash checks and conditional creation run in ArkTS.
+WebDavClient.prototype.stream=async function(path,file,write) {
+  const fs=require('node:fs');
+  const r=await this.request(write?'PUT':'GET',path,write?new Uint8Array(fs.readFileSync(file)):undefined,'','',write?'*':'');
+  if (!write && r.code===200) fs.writeFileSync(file,r.data);
+  return r.code;
+};
 const {DataCodec:C}=load('data/DataCodec');
 const {CloudLedger}=load('data/CloudLedger');
 const root='NovelReaderSync/',eventPath=root+'v2/events/';

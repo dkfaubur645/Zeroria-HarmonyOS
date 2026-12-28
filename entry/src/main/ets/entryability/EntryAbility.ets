@@ -1,3 +1,4 @@
+import { connection } from '@kit.NetworkKit';
 import { ComicUpdates } from '../comic/ComicUpdates';
 import { SourceHealth } from '../data/SourceHealth';
 import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
@@ -7,6 +8,39 @@ import { window } from '@kit.ArkUI';
 const DOMAIN = 0x0000;
 
 export default class EntryAbility extends UIAbility {
+  private watcher?: connection.NetConnection;
+  private bearer: string = '';
+  private wakeTimer: number = -1;
+
+  private onNetwork(): void {
+    let key = '';
+    try {
+      const net = connection.getDefaultNetSync();
+      const caps = connection.getNetCapabilitiesSync(net);
+      key = net.netId + ':' + caps.bearerTypes.join(',');
+    } catch (_) { this.bearer = ''; return; }
+    if (!key || key === this.bearer) return;
+    this.bearer = key;
+    clearTimeout(this.wakeTimer);
+    this.wakeTimer = setTimeout(() => {
+      if (!this.bearer || !AppStorage.get<boolean>('appInForeground')) return;
+      AppStorage.setOrCreate<number>('networkRestoredAt',Date.now());
+      ComicUpdates.foreground(this.context);
+    },1400);
+  }
+
+  private observeNetwork(): void {
+    if (this.watcher) return;
+    try {
+      const watcher = connection.createNetConnection();
+      watcher.on('netAvailable',() => this.onNetwork());
+      watcher.on('netCapabilitiesChange',() => this.onNetwork());
+      watcher.on('netLost',() => { this.bearer = ''; this.onNetwork(); });
+      watcher.register((error) => { if (error && this.watcher === watcher) this.watcher = undefined; });
+      this.watcher = watcher;
+    } catch (_) { this.watcher = undefined; }
+  }
+
   private mainWindow: window.Window | undefined = undefined;
   private onAvoidAreaChanged = (options: window.AvoidAreaOptions): void => {
     if (options.type === window.AvoidAreaType.TYPE_CUTOUT || options.type === window.AvoidAreaType.TYPE_SYSTEM) {
@@ -37,6 +71,9 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    clearTimeout(this.wakeTimer);
+    try { this.watcher?.unregister(() => {}); } catch (_) {}
+    this.watcher = undefined;
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onDestroy');
   }
 
@@ -134,6 +171,7 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<boolean>('appInForeground', true);
     this.updateReaderTopInset();
     this.updateColorMode(this.context.config);
+    this.observeNetwork();
     SourceHealth.foreground(this.context);
     ComicUpdates.foreground(this.context);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onForeground');

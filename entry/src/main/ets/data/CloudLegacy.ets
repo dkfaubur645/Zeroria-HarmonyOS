@@ -3,7 +3,7 @@ import { CloudDav } from './CloudDav';
 import { CloudAnnotation, CloudCatalog, CloudContent, CloudData, CloudIssue, CloudLedger, CloudProgress } from './CloudLedger';
 import { DataCodec } from './DataCodec';
 
-class OldBook extends CloudContent {
+export class OldBook extends CloudContent {
   updatedAt: number = 0;
   category?: string;
   pinnedAt?: number;
@@ -104,10 +104,13 @@ export class CloudLegacy {
     if (note) {
       row.selectedText = src.selectedText ?? '';
       row.noteText = src.noteText ?? '';
+      if (src.replyTo && CloudLedger.validId(src.replyTo)) row.replyTo = src.replyTo;
       row.color = src.color;
     } else row.summary = src.summary ?? '';
     return row;
   }
+
+  comic(row: OldBook): CloudData { return this.extract(row,new OldInventory()); }
 
   private extract(row: OldBook, f: OldInventory): CloudData {
     const d = new CloudData();

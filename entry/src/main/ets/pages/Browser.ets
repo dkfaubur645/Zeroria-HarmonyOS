@@ -1,3 +1,4 @@
+import { InkDialog } from '../components/InkDialog';
 import { InkIcon } from '../components/InkIcon';
 import { InkTheme } from '../data/InkTheme';
 import { preferences } from '@kit.ArkData';
@@ -76,6 +77,9 @@ export struct BrowserPane {
   @State private comicMode: boolean = false;
   @State private bookmarksOpen: boolean = false;
   @State private bookmarks: ComicBookmark[] = [];
+  @State private visits: ComicBookmark[] = [];
+  @State private historyTab: boolean = false;
+  private webHistory?: preferences.Preferences;
   @State private viewportHeight: number = 720;
   @State private privateMode: boolean = false;
   private pendingWrite: boolean = false;
@@ -94,6 +98,7 @@ export struct BrowserPane {
     this.address = this.webSrc === 'about:blank' ? '' : this.webSrc;
     if (this.comicMode && !this.privateMode) {
       this.loadBookmarks();
+      this.readVisits();
       this.bookmarksOpen = showMarks;
     }
     if (this.loginMode) {
@@ -123,6 +128,41 @@ export struct BrowserPane {
 
   private toast(text: string): void {
     this.getUIContext().getPromptAction().showToast({ message: text });
+  }
+
+  private readVisits(): void {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      this.webHistory = preferences.getPreferencesSync(context,{name:'comic_visits'});
+      const items = this.webHistory.getSync('recent',[]) as string[];
+      this.visits = items.slice(0,60).map((s):ComicBookmark => JSON.parse(s) as ComicBookmark)
+        .filter((m):boolean => !!m && typeof m.title === 'string' && typeof m.key === 'string' && ComicBookmark.allowed(m.link));
+    } catch (_) { this.visits = []; }
+  }
+
+  private writeVisits(rows: ComicBookmark[]): void {
+    if (!this.comicMode || this.loginMode || this.privateMode || !this.webHistory) return;
+    try {
+      this.webHistory.putSync('recent',rows.map((m):string => JSON.stringify(m)));
+      this.visits = rows;
+      this.webHistory.flush().catch(() => this.toast('网页记录未能保存'));
+    } catch (_) { this.toast('网页记录未能保存'); }
+  }
+
+  private rememberPage(link: string): void {
+    if (!this.webHistory || !this.comicMode || this.privateMode || this.loginMode || !ComicBookmark.allowed(link)) return;
+    const item = new ComicBookmark();
+    item.key = 'visit-' + Date.now();
+    item.link = link;
+    try { item.title = ComicBookmark.safeTitle(this.controller.getTitle(),link); }
+    catch (_) { item.title = link; }
+    this.writeVisits([item].concat(this.visits.filter((v):boolean => v.link !== link)).slice(0,60));
+  }
+
+  private clearVisits(): void {
+    InkDialog.show(this.getUIContext(),{title:'清空漫画网页历史？',
+      message:'清除本机保存的最近 60 个网页。网页书签、原生试读和收藏进度都会保留。',
+      primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'清空',action:()=>this.writeVisits([])}});
   }
 
   private loadBookmarks(): void {
@@ -157,7 +197,7 @@ export struct BrowserPane {
   }
 
   private removeBookmark(mark: ComicBookmark): void {
-    this.getUIContext().showAlertDialog({
+    InkDialog.show(this.getUIContext(),{
       title: '漫画网页书签', message: '移除这个网页书签？\n' + mark.title,
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '移除', fontColor: $r('app.color.ui_text_error'), action: () => { this.writeBookmark(mark, true); } }
@@ -197,20 +237,32 @@ export struct BrowserPane {
         Row().width(36).height(4).borderRadius(2).opacity(0.45)
           .backgroundColor($r('app.color.ui_text_muted')).margin({ top: 10, bottom: 4 })
         Row() {
-          Text('漫画网页书签').fontSize(22).fontFamily('serif').fontWeight(FontWeight.Bold)
+          Text(this.historyTab ? '漫画网页历史' : '漫画网页书签').fontSize(22).fontFamily('serif').fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.ui_text_primary')).layoutWeight(1)
           Button({ type: ButtonType.Normal }) {
             InkIcon({ symbol: 8, side: 22, tint: $r('app.color.ui_text_primary') })
           }.width(48).height(48).padding(0).backgroundColor(Color.Transparent).borderRadius(14)
             .accessibilityText('关闭').onClick(() => { this.bookmarksOpen = false; })
         }.width('100%').margin({ top: 6, bottom: 10 })
+        Row({space:6}) {
+          Button('书签',{type:ButtonType.Normal}).layoutWeight(1).height(42).borderRadius(12)
+            .backgroundColor(!this.historyTab ? InkTheme.soft(this.tint) : Color.Transparent).fontColor(this.accent())
+            .onClick(() => { this.historyTab = false; })
+          Button('浏览历史',{type:ButtonType.Normal}).layoutWeight(1).height(42).borderRadius(12)
+            .backgroundColor(this.historyTab ? InkTheme.soft(this.tint) : Color.Transparent).fontColor(this.accent())
+            .onClick(() => { this.historyTab = true; })
+          if (this.historyTab && this.visits.length) {
+            Button('清空').height(42).fontSize(14).backgroundColor(Color.Transparent)
+              .fontColor($r('app.color.ui_text_error')).onClick(() => this.clearVisits())
+          }
+        }.width('100%').margin({bottom:10})
         Scroll() {
           Column() {
-            if (!this.bookmarks.length) {
-              Text('在漫画网页点「书签」保存当前页面').width('100%').padding(20).fontSize(15)
+            if (!(this.historyTab ? this.visits : this.bookmarks).length) {
+              Text(this.historyTab ? '还没有浏览过公开漫画网页' : '在漫画网页点「书签」保存当前页面').width('100%').padding(20).fontSize(15)
                 .fontColor($r('app.color.ui_text_muted')).textAlign(TextAlign.Center)
             }
-            ForEach(this.bookmarks, (mark: ComicBookmark) => {
+            ForEach(this.historyTab ? this.visits : this.bookmarks, (mark: ComicBookmark) => {
               Row() {
                 Column({ space: 4 }) {
                   Text(mark.title).fontSize(16).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary'))
@@ -219,7 +271,10 @@ export struct BrowserPane {
                 }.layoutWeight(1).alignItems(HorizontalAlign.Start).onClick(() => this.followBookmark(mark))
                 Button('移除', { type: ButtonType.Normal }).height(48).borderRadius(14).fontSize(14)
                   .backgroundColor(Color.Transparent).fontColor($r('app.color.ui_text_error'))
-                  .onClick(() => this.removeBookmark(mark))
+                  .onClick(() => {
+                    if (this.historyTab) this.writeVisits(this.visits.filter((v): boolean => v.key !== mark.key));
+                    else this.removeBookmark(mark);
+                  })
               }.width('100%').padding({ left: 14, right: 6, top: 10, bottom: 10 })
               Divider().strokeWidth(0.55).color($r('app.color.ui_border'))
             }, (mark: ComicBookmark): string => mark.key)
@@ -362,6 +417,7 @@ export struct BrowserPane {
             this.address = event.url;
             this.progress = 100;
             this.updateNavigation();
+            this.rememberPage(event.url);
             if (this.loginMode || event.url.indexOf('fanqienovel.com') >= 0) {
               FanqieWeb.flushCookies();
             }

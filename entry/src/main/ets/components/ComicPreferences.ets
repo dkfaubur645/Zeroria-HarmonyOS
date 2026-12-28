@@ -27,6 +27,7 @@ export struct ComicPreferences {
   @StorageProp('readerTint') private tint: number = 0;
   @Link options: ComicOptions;
   @Prop online: boolean = false;
+  @Prop source: string = '';
   done: () => void = () => {};
 
   private selected(key: string): number {
@@ -34,6 +35,7 @@ export struct ComicPreferences {
     if (key === 'fit') return this.options.fitMode;
     if (key === 'rotation') return ROTATIONS.indexOf(this.options.rotation);
     if (key === 'mode') return ComicDisplay.modeIndex(this.options);
+    if (key === 'pixiv') return [1,0,2].indexOf(ComicDisplay.quality(this.options,'pixiv'));
     if (key === 'quality') return this.options.quality;
     if (key === 'gap') return GAPS.indexOf(this.options.gap);
     return SPEEDS.indexOf(this.options.speed);
@@ -46,6 +48,7 @@ export struct ComicPreferences {
     if (key === 'fit') this.options.fitMode = value;
     if (key === 'rotation') this.options.rotation = ROTATIONS[value];
     if (key === 'mode') ComicDisplay.setMode(this.options,value);
+    if (key === 'pixiv') this.options.pixivQuality = [1,0,2][value];
     if (key === 'quality') this.options.quality = value;
     if (key === 'gap') this.options.gap = GAPS[value];
     if (key === 'speed') {
@@ -62,6 +65,7 @@ export struct ComicPreferences {
     if (key === 'trim') return this.options.trim;
     if (key === 'volume') return this.options.volume;
     if (key === 'cross') return this.options.cross;
+    if (key === 'saver') return ComicDisplay.quality(this.options,'mangadex') === 0;
     if (key === 'clock') return this.options.clock;
     return this.options.hidePage;
   }
@@ -91,6 +95,7 @@ export struct ComicPreferences {
           if (key === 'trim') this.options.trim = v;
           if (key === 'volume') this.options.volume = v;
           if (key === 'cross') this.options.cross = v;
+          if (key === 'saver') this.options.saver = v;
           if (key === 'clock') this.options.clock = v;
           if (key === 'hidePage') this.options.hidePage = v;
         })
@@ -119,12 +124,12 @@ export struct ComicPreferences {
           Column() {
             Row() {
               Text('亮度').fontSize(15).layoutWeight(1).fontColor($r('app.color.ui_text_primary'))
-              Text(this.options.brightness + '%').fontSize(15).fontWeight(FontWeight.Bold).fontColor(InkTheme.accent(this.tint))
+              Text(this.options.brightness ? this.options.brightness + '%' : '跟随系统').fontSize(15).fontWeight(FontWeight.Bold).fontColor(InkTheme.accent(this.tint))
             }.width('100%').padding({left:14,right:14})
-            Slider({value:this.options.brightness,min:20,max:100,step:1}).height(48).width('100%')
+            Slider({value:this.options.brightness,min:0,max:100,step:1}).height(48).width('100%')
               .selectedColor(InkTheme.accent(this.tint)).blockColor(InkTheme.accent(this.tint))
               .blockSize({width:12,height:12}).trackThickness(4).trackColor($r('app.color.ui_border'))
-              .accessibilityText('亮度').onChange((v: number): void => { this.options.brightness = v; })
+              .accessibilityText('亮度').onChange((v: number): void => { this.options.windowLight = true; this.options.brightness = v < 2 ? 0 : v; })
             this.selector('背景',['深黑','米白','跟随主题'],'paper')
             this.selector('屏幕方向',['跟随系统','横屏','竖屏'],'rotation')
             this.toggle('阅读时保持屏幕常亮','keep')
@@ -135,7 +140,13 @@ export struct ComicPreferences {
             this.selector('单页缩放',['智能适应','适应宽度','适应高度','原始比例'],'fit')
             this.selector('页间距',['无','小','中','大'],'gap')
             this.toggle('裁剪白边','trim')
-            this.selector('图片画质',['省内存','标准','清晰'],'quality')
+            if (this.source === 'pixiv') {
+              this.selector('图片画质',['标准','省流','高清原图'],'pixiv')
+            } else if (this.source === 'mangadex') {
+              this.toggle('MangaDex 节流画质','saver')
+            } else if (!this.online) {
+              this.selector('本地解码清晰度',['省内存','标准','清晰'],'quality')
+            }
           }.width('100%').padding({top:4,bottom:4}).backgroundColor($r('app.color.ui_surface'))
             .border({radius:18,width:0.6,color:$r('app.color.ui_border')}).clip(true)
           this.heading('翻页与显示')

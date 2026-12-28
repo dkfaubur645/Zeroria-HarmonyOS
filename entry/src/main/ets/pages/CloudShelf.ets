@@ -1,3 +1,4 @@
+import { InkDialog } from '../components/InkDialog';
 import { common } from '@kit.AbilityKit';
 import { BookRecord, WebDavConfig } from '../model/Models';
 import { CloudAction, CloudJob, CloudSession, CloudView } from '../data/CloudSession';
@@ -16,6 +17,7 @@ const CLOUD_TABS: string[] = ['cloud', 'local', 'devices', 'records'];
 
 class CloudShelfParams {
   localTitle?: string;
+  localIds?: string[];
 }
 
 class ShelfEntry {
@@ -87,10 +89,11 @@ struct CloudShelf {
   aboutToAppear(): void {
     const params = this.getUIContext().getRouter().getParams() as CloudShelfParams;
     const title = params?.localTitle?.trim();
-    if (title) {
+    const ids = params?.localIds ?? [];
+    if (title || ids.length) {
       this.localPreview = true;
       this.page = 'local';
-      this.query = title;
+      this.query = title || '';
     }
     try {
       this.config = new WebDavSyncService(this.context()).loadConfig();
@@ -98,6 +101,12 @@ struct CloudShelf {
       if (this.localPreview) {
         // A book menu opens the eligible local titles only. Do not start a DAV request or register this device.
         this.ready = !!this.config.url;
+        const chosen = new Set<string>(ids);
+        this.picked = this.view.local.filter((b:BookRecord)=>chosen.has(b.id)).map((b:BookRecord)=>b.id);
+        this.selecting = this.picked.length > 0 && this.view.state.enabled;
+        if (ids.length && ids.length !== this.picked.length) {
+          this.notice = '已跳过 ' + (ids.length-this.picked.length) + ' 本不支持同步或已移除的书';
+        }
       } else this.perform(new CloudAction('refresh'));
     } catch (_) { this.letter = '请返回检查 WebDAV 配置与本机凭据'; }
   }
@@ -189,7 +198,7 @@ struct CloudShelf {
   }
 
   private selectable(): boolean {
-    return ['cloud', 'local', 'assign', 'legacy'].includes(this.page);
+    return ['cloud', 'local', 'assign', 'legacy', 'trash'].includes(this.page);
   }
 
   // Keep search, sorting and cover resolution local to the current immutable view.
@@ -273,7 +282,7 @@ struct CloudShelf {
   }
 
   private confirm(title: string, text: string, label: string, action: () => void): void {
-    this.getUIContext().showAlertDialog({title:title,message:text,
+    InkDialog.show(this.getUIContext(),{title:title,message:text,
       primaryButton:{value:'取消',action:(): void => {}},secondaryButton:{value:label,action:action}});
   }
 
@@ -375,12 +384,13 @@ struct CloudShelf {
     return this.rows().length > 0 && this.rows().every((item: ShelfEntry): boolean => ids.has(item.row.key));
   }
 
-  private selectResults(): void {
+  private selectResults(shownOnly:boolean = false): void {
     if (this.busy || !this.view.state.enabled) return;
     if (!this.selecting) { this.selecting = true; return; }
-    const remove = this.allSelected();
+    const rows = shownOnly ? this.rows().slice(0,this.limit) : this.rows();
+    const remove = rows.length > 0 && rows.every((item:ShelfEntry)=>this.picked.includes(item.row.key));
     const set = new Set<string>(this.picked);
-    this.rows().forEach((entry: ShelfEntry): void => {
+    rows.forEach((entry: ShelfEntry): void => {
       if (remove) set.delete(entry.row.key);
       else set.add(entry.row.key);
     });
@@ -407,12 +417,31 @@ struct CloudShelf {
     this.bookId = this.single?.row.id ?? '';
     this.deviceId = this.page === 'assign' ? this.assignment : this.view.me;
     if (this.page === 'trash') {
-      const row = books[0].row;
-      const action = new CloudAction('restore', [row.id]);
-      action.version = this.view.ledger.books.get(row.id)?.trash?.id || '';
-      this.confirm('恢复到云端', '《' + row.title + '》会回到云端书架，需要重新分配给设备。', '恢复', () => this.perform(action));
+      this.confirmBatch('restore','');
     } else if (this.page === 'legacy') this.transfer('migrate', '', this.subjects);
     else this.showPane('book');
+  }
+
+  private confirmBatch(op: string, mode: string): void {
+    const action = new CloudAction(op,this.subjects.slice(),mode);
+    const devices = new Set<string>();
+    for (const id of action.ids) {
+      const book = this.view.ledger.books.get(id);
+      if (!book) { this.letter = '书单已变化，请刷新'; return; }
+      action.stamps.set(id,op === 'restore' ? book.trash?.id || '' : CloudView.token(book));
+      this.view.ledger.devices.forEach((device:CloudDevice) => {
+        if (!device.removed && device.selected.has(id)) devices.add(device.name);
+      });
+    }
+    const label = op === 'restore' ? '恢复到云端' : mode === 'all' ? '从全部设备移除' : '移出云端';
+    const affected = Array.from(devices).slice(0,4).join('、') + (devices.size > 4 ? ' 等' : '');
+    const detail = op === 'restore' ? '恢复后需重新为设备选书。' :
+      '移入 30 天回收站并停止同步。' + (affected ? '已分配给 ' + affected + '。' : '') +
+      (mode === 'all' ? '各设备同步时也将尝试移除未经修改且可恢复的本机副本。' : '所有本机副本都会保留。');
+    const hidden = this.hiddenCount();
+    this.confirm(label,'共 ' + action.ids.length + ' 本' + (hidden ? '，其中 ' + hidden + ' 本不在当前筛选中' : '') +
+      '。' + detail + '如中途断网，请刷新并核对已处理的书。',label,
+      () => this.perform(action,op === 'trash' ? 'cloud' : ''));
   }
 
   private hiddenCount(): number {
@@ -421,14 +450,32 @@ struct CloudShelf {
   }
 
   private transfer(op: string, mode: string, ids: string[], target: string = ''): void {
+    // Local preselection is intentionally offline. Only the user's choice of an
+    // upload mode starts a read-only refresh, before displaying the confirmation.
+    if (op === 'upload' && this.localPreview) {
+      const chosen = ids.slice();
+      this.perform(new CloudAction('refresh')).then(() => {
+        if (this.live && !this.localPreview && !this.letter) this.transfer(op,mode,chosen,target);
+      });
+      return;
+    }
     const action = new CloudAction(op,ids,mode);
     if (target) action.target = target;
     if (op === 'upload') {
+      for (const id of ids) {
+        const local = this.view.local.find((item): boolean => item.id === id);
+        if (!local) { this.letter = '书单已变化，请刷新'; return; }
+        const book = this.view.ledger.books.get(local.syncId);
+        action.stamps.set(id,book ? CloudView.token(book) : 'absent');
+      }
+      const selected = this.view.local.filter((b):boolean => ids.includes(b.id));
       const images = CloudDisplay.rows(this.view,'local','').some((r: CloudRow): boolean => r.images && ids.includes(r.key));
+      const summary = selected.slice(0,2).map((b):string => '《' + b.title.slice(0,32) + '》').join('、') +
+        (selected.length > 2 ? '等 ' + selected.length + ' 本' : '') + '\n';
       const text = mode === 'sync' ? '上传并加入本机持续同步。' : '上传一次，并停止本机对这些书的持续同步。';
       action.images = images;
-      this.confirm('上传 ' + ids.length + ' 本',text + (images ? '所选本地漫画的图片或 EPUB 原件也将上传到此账号，请确认你有权保存。' :
-        '公开在线漫画只传目录和选中的阅读数据。'),images ? '允许上传图片' : '确认上传',() => this.perform(action,'cloud'));
+      this.confirm('上传 ' + ids.length + ' 本',summary + text + (images ? '所选本地漫画的图片或 EPUB 原件也将上传到此账号，请确认你有权保存。' :
+        selected.some((b):boolean => !!b.subscription) ? '公开在线漫画只传目录和选中的阅读数据。' : '正文及选中的阅读数据会保存在此账号。'),images ? '允许上传图片' : '确认上传',() => this.perform(action,'cloud'));
     } else if (op === 'migrate') {
       action.stamp = this.view.legacy.stamp();
       this.confirm('迁移 ' + ids.length + ' 本','只将选中书籍加入云端书架，保留旧文件。相同标题的不同版本可以并存。','迁移',() => this.perform(action,'cloud'));
@@ -608,17 +655,17 @@ struct CloudShelf {
   }
 
   @Builder
-  private button(text: string, go: () => void, primary: boolean = false) {
+  private button(text: string, go: () => void, primary: boolean = false, batch: boolean = false) {
     Button({ type: ButtonType.Normal }) {
-      Text(text).fontSize(15).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center)
+      Text(batch ? text + ' (' + this.picked.length + ')' : text).fontSize(15).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center)
         .fontColor(primary ? Color.White : this.accent()).padding({ left: 10, right: 10, top: 11, bottom: 11 })
     }.width('100%').constraintSize({ minHeight: 48 }).borderRadius(14).padding(0)
       .backgroundColor(primary ? this.fill() : this.soft()).enabled(!this.busy).onClick(go)
   }
 
   @Builder
-  private link(text: string, go: () => void) {
-    Button(text, { type: ButtonType.Normal }).height(48).constraintSize({ minWidth: 48 })
+  private link(text: () => string, go: () => void) {
+    Button(text(), { type: ButtonType.Normal }).height(48).constraintSize({ minWidth: 48 })
       .padding({ left: 8, right: 8 }).fontSize(15).fontWeight(FontWeight.Bold).borderRadius(14)
       .fontColor(this.accent()).backgroundColor(Color.Transparent).onClick(go)
   }
@@ -631,7 +678,7 @@ struct CloudShelf {
       } })
       Text(this.title()).fontSize(22).fontFamily('serif').fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.ui_text_primary')).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      this.link(this.busy ? '取消' : !this.view.state.enabled ? '启用' : '同步', () => this.primary())
+      this.link(() => this.busy ? '取消' : !this.view.state.enabled ? '启用' : '同步', () => this.primary())
       InkTool({ symbol: 7, label: '更多操作与同步设置', plain: true, run: () => this.showPane('more') })
         .enabled(!this.busy)
     }.width('100%')
@@ -671,7 +718,11 @@ struct CloudShelf {
           if (this.filtered()) this.resetFilters();
           else this.showPane('more');
         })
-      if (this.auxiliary()) { this.link(this.auxiliary(), () => this.secondary()) }
+      if (this.selecting && this.rows().length > this.limit) {
+        this.link(() => this.rows().slice(0,this.limit).every((item:ShelfEntry)=>this.picked.includes(item.row.key)) ?
+          '取消已显示' : '选已显示', () => this.selectResults(true))
+      }
+      if (this.auxiliary()) { this.link(() => this.auxiliary(), () => this.secondary()) }
     }.width('100%').padding({ left: 4 })
     if (this.busy) {
       Progress({ value: 35, total: 100, type: ProgressType.Linear }).width('100%').color(this.accent())
@@ -754,8 +805,8 @@ struct CloudShelf {
       Row({ space: 8 }) {
         Column() { this.button('取消选择', () => this.stopSelection()) }.layoutWeight(1)
         Column() {
-          this.button((this.page === 'legacy' ? '迁移' : this.page === 'local' ? '上传' : '操作') +
-            ' (' + this.picked.length + ')', () => this.batch(), true)
+          this.button(this.page === 'legacy' ? '迁移' : this.page === 'local' ? '上传' : '操作',
+            () => this.batch(), true, true)
         }.layoutWeight(1).enabled(this.picked.length > 0).opacity(this.picked.length ? 1 : 0.5)
       }.width('100%').padding({ top: 6, bottom: 4 })
         .transition(TransitionEffect.opacity(0.35).combine(TransitionEffect.translate({ y: 8 }))
@@ -821,7 +872,7 @@ struct CloudShelf {
           Row() {
             this.badge(job.mode === 'download' ? 17 : 27)
             this.labels(job.title, job.mode === 'download' ? '下载副本' : job.mode === 'sync' ? '上传并同步' : '只上传一次', '')
-            this.link('取消任务', () => this.perform(new CloudAction('cancel', [job.book])))
+            this.link(() => '取消任务', () => this.perform(new CloudAction('cancel', [job.book])))
           }.group().padding({ left: 14, right: 8, top: 12, bottom: 12 })
         }, (job: CloudJob): string => job.book + '-' + this.generation)
       }
@@ -968,8 +1019,8 @@ struct CloudShelf {
         this.option(13, '本书同步设置', this.device()?.overrides.has(this.bookId) ? '使用自定义同步内容' :
           '跟随本机默认设置', () => this.editFields())
         this.option(24, '版本历史', '查看过去的正文、进度和标注', () => this.open('history'))
-        this.option(28, '移除书籍', '选择移除范围', () => this.showPane('remove'))
       }
+      this.option(28, '移除书籍', '选择移除范围', () => this.showPane('remove'))
     }
   }
 
@@ -1074,8 +1125,8 @@ struct CloudShelf {
     else if (this.pane === 'conflict' && this.current()) { this.resolveOptions(this.current()!) }
     else if (this.pane === 'remove') {
       if (this.local()) { this.option(19, '仅移除本机同步副本', '保留云端版本', () => this.bookCommand('removeLocal')) }
-      this.option(28, '移出云端，保留本机', '30 天内可恢复', () => this.bookCommand('trash', 'cloud'))
-      this.option(8, '从全部设备移除', '仅移除已验证可恢复的同步副本', () => this.bookCommand('trash', 'all'))
+      this.option(28, '移出云端，保留本机', '30 天内可恢复', () => this.confirmBatch('trash','cloud'))
+      this.option(8, '从全部设备移除', '仅移除已验证可恢复的同步副本', () => this.confirmBatch('trash','all'))
     }
   }
 

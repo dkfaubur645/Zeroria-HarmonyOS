@@ -45,12 +45,22 @@ export class FeatureGuide {
       '在「我的 → WebDAV 同步」先预览云端书架。启用后，选择仅下载副本、上传一次或持续同步。旧版清单仍保留，进度不会继续跟随新版。','home','guide_home_sync'),
     new GuideItem('DEVICES','cloud','给不同设备分配书单',
       '进入云端书架的「设备」页，分别选书和同步内容。停止同步会保留两端副本。同一账号仍可看到云端目录和已上传的笔记。','home','guide_home_sync'),
-    new GuideItem('PAGES','comic','翻页和放大',
-      '滑动切换页面，双指缩放查看细节。轻触画面打开阅读菜单，再点一次收起。','comic'),
-    new GuideItem('THUMBS','comic','用缩略图跳转',
-      '在阅读菜单打开目录，点缩略图跳到指定页。下次打开这本漫画时，可以从上次读到的地方继续。','comic'),
-    new GuideItem('COMIC_SETTINGS','comic','每本漫画单独设置',
-      '进入设置，选单页、双页或连续滚动。日漫可以调整翻页方向，长条漫画可用连续滚动，再选择自动滚动速度。','comic')
+    new GuideItem('BATCH','cloud','批量管理云端书架',
+      '多选后可选中已显示的书，也能全选筛选结果。确认前请核对书名、数量和受影响的设备。','home','guide_home_sync'),
+    new GuideItem('HISTORY','shelf','查看导入结果',
+      '在「我的 → 导入历史」查看失败原因，重新选择原文件即可重试。清空记录不会影响已导入的书。','home'),
+    new GuideItem('OFFLINE','manga','管理离线分册',
+      '在漫画离线管理中按分册多选暂停、续传或移除。移除只清理本机副本，收藏和页码保留。','shelf','guide_shelves'),
+    new GuideItem('BARS','comic','轻触画面中间',
+      '轻点画面中间隐藏或显示工具栏，专心看漫画。','comic','guide_comic_center'),
+    new GuideItem('PAGES','comic','翻页与定位',
+      '单页模式下左右滑动或点画面两侧翻页。拖动底部进度条可以跳到指定页。','comic','guide_comic_slider'),
+    new GuideItem('MODE','comic','选择阅读模式',
+      '可切换左右翻页方向。长条漫画适合纵向连续滚动，横屏时可以选择双页阅读。','comic','guide_comic_mode'),
+    new GuideItem('COMIC_SETTINGS','comic','调整阅读体验',
+      '点「设置」调整亮度、背景、缩放和裁边。阅读偏好可按作品保存。','comic','guide_comic_settings'),
+    new GuideItem('THUMBS','comic','打开漫画目录',
+      '点「目录」切换章节或选页。回到书架后，在继续阅读卡片上接着上次的位置阅读。','comic','guide_comic_contents')
   ];
   private static memory: Map<string,string> = new Map<string,string>();
 
@@ -100,7 +110,7 @@ export class FeatureGuide {
   private static show(state: GuideProgress): OnboardingStepInfo | undefined {
     const page = FeatureGuide.ITEMS.find((item: GuideItem): boolean => item.id === state.route[state.at]);
     if (!page) return undefined;
-    return new OnboardingStepInfo(page.id,page.title,page.body,page.topic === 'comic' ? '漫画阅读' : '新增功能',
+    return new OnboardingStepInfo(page.id,page.title,page.body,page.topic === 'comic' ? '漫画阅读器' : '新增功能',
       page.tab,page.target,false,page.topic === 'comic',state.at+1,state.route.length);
   }
 

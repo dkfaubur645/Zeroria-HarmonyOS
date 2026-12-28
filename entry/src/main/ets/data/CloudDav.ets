@@ -100,7 +100,7 @@ export class CloudDav {
     LibraryStore.ensureDirectory(cache);
   }
 
-  cancel(): void { this.cancelled = true; }
+  cancel(): void { this.cancelled = true; this.client.cancelTransfer(); }
 
   check(): void {
     if (this.cancelled) throw new Error('已取消同步。已确认的书籍和操作会保留');
@@ -207,6 +207,18 @@ export class CloudDav {
   private objectPath(hash: string, avatar: boolean): string {
     if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error('云端文件摘要无效');
     return ROOT + (avatar ? 'avatars/' + hash + '.png' : 'objects/' + hash + '.zip');
+  }
+
+  async downloadArchive(hash:string,file:string): Promise<void> {
+    this.check();
+    if (!await this.client.fetchArchive(hash,file)) throw new Error('云端正文缺失，保留本机副本');
+    this.check();
+  }
+
+  async uploadArchive(hash:string,file:string): Promise<void> {
+    this.requireWrite();
+    await this.client.publishArchive(hash,file);
+    this.check();
   }
 
   async object(hash: string, avatar: boolean = false): Promise<Uint8Array> {

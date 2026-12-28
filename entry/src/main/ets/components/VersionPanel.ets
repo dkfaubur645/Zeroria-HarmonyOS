@@ -1,3 +1,4 @@
+import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { HarmonyReleases, InstalledBuild, ReleaseStatus } from '../data/HarmonyReleases';
 
@@ -10,6 +11,22 @@ export struct VersionPanel {
   @State private failure: string = '';
   private client: HarmonyReleases = new HarmonyReleases();
   private generation: number = 0;
+  @State private automatic: boolean = false;
+  @State private ignored: string = '';
+  private db?: preferences.Preferences;
+
+  aboutToAppear(): void {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    this.db = preferences.getPreferencesSync(context,{name:'plaza'});
+    this.automatic = this.db.getSync('releaseAuto',false) as boolean;
+    this.ignored = this.db.getSync('releaseSkip','') as string;
+  }
+
+  private skip(version: string): void {
+    this.ignored = version;
+    this.db?.putSync('releaseSkip',version);
+    this.db?.flush().catch(() => {});
+  }
 
   aboutToDisappear(): void { this.generation++; this.client.cancel(); }
 
@@ -55,7 +72,20 @@ export struct VersionPanel {
             (this.current.signed ? ' · 本机已签名' : ''))
           this.paragraph('番茄原生阅读 · 可选自建服务 · 未内置 Tomato')
         }.padding(18).width('100%').borderRadius(20).backgroundColor($r('app.color.ui_surface_subtle'))
-        this.paragraph('手动向 GitHub 查询鸿蒙正式版。不会发送书架、账号或设备签名，也不会自动下载文件。')
+        Row() {
+          Text('启动时检查更新').fontSize(16).layoutWeight(1).fontColor($r('app.color.ui_text_primary'))
+          Toggle({type:ToggleType.Switch,isOn:this.automatic}).selectedColor(this.tint)
+            .accessibilityText('启动时检查更新').onChange((on:boolean) => {
+              this.automatic = on;
+              this.db?.putSync('releaseAuto',on);
+              this.db?.flush().catch(() => {});
+            })
+        }.width('100%').height(48)
+        this.paragraph('开启后每天最多向 GitHub 查询一次鸿蒙正式版。不会发送书架、账号或设备签名，也不会自动下载。')
+        if (this.ignored) {
+          Button('恢复 ' + this.ignored + ' 的更新提醒').fontSize(14).height(44).backgroundColor(Color.Transparent)
+            .fontColor(this.tint).onClick(() => this.skip(''))
+        }
         Button(this.busy ? '取消检查' : this.failure ? '重试' : '检查软件更新')
           .fontColor($r('app.color.ui_text_on_accent')).backgroundColor(this.tint)
           .width('100%').constraintSize({minHeight:46}).onClick(() => { this.check(); })
@@ -72,6 +102,10 @@ export struct VersionPanel {
               .fontColor($r('app.color.ui_text_primary')).width('100%')
             this.paragraph('公开版本 ' + this.status.version)
             this.paragraph(this.status.help)
+            if (this.status.newer && this.ignored !== this.status.version) {
+              Button('忽略此版本').height(44).backgroundColor(Color.Transparent)
+                .fontColor(this.tint).onClick(() => this.skip(this.status?.version ?? ''))
+            }
           }.padding(16).width('100%').borderRadius(18).backgroundColor($r('app.color.ui_surface_success'))
         }
         Button('在浏览器查看鸿蒙发布页').fontColor($r('app.color.ui_text_primary'))

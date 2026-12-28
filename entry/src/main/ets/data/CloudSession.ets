@@ -17,6 +17,7 @@ export class CloudAction {
   ids: string[];
   mode: string;
   target: string = '';
+  stamps: Map<string,string> = new Map<string,string>();
   stamp: string = '';
   version: string = '';
   images: boolean = false;
@@ -37,6 +38,8 @@ export class CloudJob {
   title: string = '';
   automatic?: boolean;
   requestedAtSeq?: number;
+  expected?: string;
+  batch?: string;
 }
 
 export class CloudState {
@@ -281,6 +284,7 @@ export class CloudSession {
 
   private queue(action: CloudAction): void {
     if (!action.ids.length) throw new Error('请至少选择一本书');
+    const batch = Date.now().toString() + '-' + Math.random().toString(36).substring(2);
     for (const id of Array.from(new Set<string>(action.ids))) {
       const task = new CloudJob();
       task.images = action.images;
@@ -294,6 +298,8 @@ export class CloudSession {
         task.book = book.syncId;
         task.title = book.title;
         task.local = id;
+        task.expected = action.stamps.get(id);
+        if (task.expected) task.batch = batch;
       } else {
         if (!CloudLedger.validId(id)) throw new Error('书籍编号无效');
         task.mode = 'download';
@@ -463,6 +469,18 @@ export class CloudSession {
   }
 
   private async drain(only: string[] = []): Promise<void> {
+    // Validate the whole confirmed selection against the fresh ledger, including after a retry.
+    const stale = new Set<string>();
+    for (const job of this.state.queued) {
+      if (!job.batch || !job.expected || (only.length && !only.includes(job.local))) continue;
+      const book = this.dav.ledger.books.get(job.book);
+      if (job.expected !== (book ? CloudView.token(book) : 'absent')) stale.add(job.batch);
+    }
+    if (stale.size > 0) {
+      this.state.queued = this.state.queued.filter((j):boolean => !j.batch || !stale.has(j.batch));
+      this.save();
+      throw new Error('另一台设备已更新书籍，本批剩余上传已停止。请刷新后重新确认');
+    }
     for (const job of this.state.queued.slice()) {
       if (only.length && !only.includes(job.book) && !only.includes(job.local)) continue;
       if (this.revoked(job)) {
@@ -667,8 +685,16 @@ export class CloudSession {
         await this.assign(this.me,[id],false);
       }
     } else if (a.op === 'trash') {
+      if (!ids.length || !['cloud','all'].includes(a.mode)) throw new Error('请确认移除范围');
+      // Validate every selection before publishing the first change. Never use
+      // one book's confirmation token for a different item in a batch.
       for (const id of ids) {
-        const b = this.book(id,a.stamp);
+        const expected = a.stamps.get(id) || (ids.length === 1 ? a.stamp : '');
+        if (!expected && ids.length > 1) throw new Error('缺少确认记录，请重新选择书籍');
+        this.book(id,expected);
+      }
+      for (const id of ids) {
+        const b = this.book(id,a.stamps.get(id) || a.stamp);
         const data = new CloudData();
         data.all = a.mode === 'all';
         if (data.all && !(await this.safeRemove(b,false))) throw new Error('本机有未同步内容，无法请求从全部设备移除');
@@ -679,12 +705,18 @@ export class CloudSession {
       }
       this.message = '已移到云端回收站，30 天内可以恢复';
     } else if (a.op === 'restore') {
-      const b = this.dav.ledger.books.get(ids[0]);
-      if (!b?.trash || b.trash.id !== a.version || !b.restorable()) throw new Error('回收期限已过或记录已更改');
-      const data = new CloudData();
-      data.trashId = b.trash.id;
-      await this.send('restore',b.id,data);
-      this.message = '已恢复到云端，请重新为设备选书';
+      if (!ids.length) throw new Error('请选择要恢复的书');
+      for (const id of ids) {
+        const b = this.dav.ledger.books.get(id);
+        const expected = a.stamps.get(id) || (ids.length === 1 ? a.version : '');
+        if (!b?.trash || b.trash.id !== expected || !b.restorable()) throw new Error('回收期限已过或记录已更改');
+      }
+      for (const id of ids) {
+        const data = new CloudData();
+        data.trashId = a.stamps.get(id) || a.version;
+        await this.send('restore',id,data);
+      }
+      this.message = '已恢复 ' + ids.length + ' 本到云端，请重新为设备选书';
     } else if (a.op === 'resolve') await this.resolve(a);
     else if (a.op === 'revert') {
       const b = this.book(ids[0],a.stamp);

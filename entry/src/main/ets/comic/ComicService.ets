@@ -25,7 +25,10 @@ export class ComicService {
   private stopped: boolean = false;
   private generation: number = 0;
 
+  readonly host: common.UIAbilityContext;
+
   constructor(context: common.UIAbilityContext,fixture?: ComicPort) {
+    this.host = context;
     this.fixture = fixture;
     this.api = new ComicTransport(fixture ?? this.http);
     this.library = new ComicLibrary(context);
@@ -33,6 +36,10 @@ export class ComicService {
     this.dex = new MangaDex(this.api);
     this.pix = new Pixiv(this.api);
     this.metadata = new ComicMetadata(this.api);
+  }
+
+  forDownloads(): ComicService {
+    return new ComicService(this.host,this.fixture);
   }
 
   searchSession(context: common.UIAbilityContext): ComicService {

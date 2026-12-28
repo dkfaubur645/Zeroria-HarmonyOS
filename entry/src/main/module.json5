@@ -49,6 +49,12 @@
     ],
     "extensionAbilities": [
       {
+        "name": "ComicWorkAbility",
+        "srcEntry": "./ets/entryability/ComicWorkAbility.ets",
+        "type": "workScheduler",
+        "exported": false
+      },
+      {
         "name": "EntryBackupAbility",
         "srcEntry": "./ets/entrybackupability/EntryBackupAbility.ets",
         "type": "backup",

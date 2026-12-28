@@ -19,7 +19,6 @@ export struct ShelfSwitch {
         .fontColor(this.comic === target ? InkTheme.accent(this.tint) : $r('app.color.ui_text_muted'))
     }.layoutWeight(1).justifyContent(FlexAlign.Center).borderRadius(15).constraintSize({minHeight:48})
       .backgroundColor(this.comic === target ? $r('app.color.ui_surface') : Color.Transparent)
-      .animation({ duration: 160, curve: Curve.EaseOut })
       .accessibilitySelected(this.comic === target)
       .accessibilityText(label + '书架，共 ' + (target ? this.comics : this.novels) + ' 本')
       .onClick(() => { if (this.comic !== target) this.switchTo(target); })

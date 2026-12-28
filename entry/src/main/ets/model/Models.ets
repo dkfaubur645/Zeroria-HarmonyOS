@@ -43,7 +43,10 @@ export class ComicOptions {
   quality: number = 1;
   trim: boolean = false;
   gap: number = 6;
-  brightness: number = 100;
+  brightness: number = 0;
+  windowLight?: boolean;
+  pixivQuality?: number;
+  saver?: boolean;
   volume: boolean = false;
   speed: number = 0;
 }
@@ -107,6 +110,7 @@ export class BookmarkRecord {
 }
 
 export class NoteRecord {
+  replyTo?: string;
   id: string = '';
   bookId: string = '';
   chapterIndex: number = 0;

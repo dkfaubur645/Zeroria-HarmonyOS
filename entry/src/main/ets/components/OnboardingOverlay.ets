@@ -42,12 +42,13 @@ export struct OnboardingOverlay {
         const rect = this.getUIContext().getComponentUtils().getRectangleById(id);
         const w = this.getUIContext().px2vp(rect.size.width);
         const h = this.getUIContext().px2vp(rect.size.height);
-        const x = this.getUIContext().px2vp(rect.windowOffset.x);
-        const y = this.getUIContext().px2vp(rect.windowOffset.y);
+        const own = this.getUIContext().getComponentUtils().getRectangleById('zeroria_guide_overlay');
+        const x = this.getUIContext().px2vp(rect.windowOffset.x - own.windowOffset.x);
+        const y = this.getUIContext().px2vp(rect.windowOffset.y - own.windowOffset.y);
         if (w > 12 && h > 12 && h < this.panelHeight * 0.7 && y >= 0 && y+h < this.panelHeight && x+w > 0 && x < this.panelWidth) {
           this.targetX = Math.max(4, x - 4);
           this.targetY = Math.max(4, y - 4);
-          this.targetW = w + 8;
+          this.targetW = Math.min(this.panelWidth - this.targetX - 4,w + 8);
           this.targetH = h + 8;
           this.hasTargetRect = true;
         }
@@ -74,6 +75,7 @@ export struct OnboardingOverlay {
 
   build() {
     Stack({ alignContent: !this.hasTargetRect || this.panelHeight < 460 ? Alignment.Center :
+      this.step.targetId.startsWith('guide_comic_') ? (this.targetY < this.panelHeight*0.3 ? Alignment.Top : Alignment.Bottom) :
       this.targetY < this.panelHeight * 0.45 ? Alignment.Bottom : Alignment.Top }) {
       // Scrim absorbs all touch events so highlighted UI is visual-only during the guide.
       Column()
@@ -108,9 +110,9 @@ export struct OnboardingOverlay {
         }
         .width('100%')
 
-        if (this.step.isWelcome && this.panelHeight > 420) {
+        if ((this.step.isWelcome || this.step.targetId.startsWith('guide_comic_')) && this.panelHeight > 420) {
           Row({ space: 5 }) {
-            ForEach([1, 2, 3, 4, 5, 6], (segment: number) => {
+            ForEach([1,2,3,4,5,6].slice(0,this.step.sectionTotal), (segment: number) => {
               Blank()
                 .layoutWeight(1)
                 .height(4)
@@ -173,7 +175,9 @@ export struct OnboardingOverlay {
       .backgroundColor($r('app.color.ui_surface'))
       .borderRadius(24)
       .shadow({ radius: 22, color: '#55000000', offsetY: 8 })
-      .margin({top:this.panelHeight > 460 ? 48 : 8,bottom:this.panelHeight > 460 ? 36 : 8})
+      .margin({top:this.panelHeight < 460 ? 8 : this.hasTargetRect && this.step.targetId.startsWith('guide_comic_') ?
+        Math.min(this.panelHeight-320,this.targetY+this.targetH+16) : 48,
+        bottom:this.panelHeight < 460 ? 8 : this.step.targetId === 'guide_comic_slider' ? 110 : 36})
       .transition(TransitionEffect.OPACITY.animation({duration:190,curve:Curve.EaseOut}))
     }
     .width('100%')
@@ -187,6 +191,7 @@ export struct OnboardingOverlay {
         this.measureTarget();
       }
     })
+    .id('zeroria_guide_overlay')
     .zIndex(999)
   }
 }

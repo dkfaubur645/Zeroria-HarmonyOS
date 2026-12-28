@@ -1,3 +1,4 @@
+import { InkDialog } from '../components/InkDialog';
 import { OnboardingOverlay } from '../components/OnboardingOverlay';
 import { OnboardingStepInfo } from '../data/OnboardingManager';
 import { FeatureGuide } from '../data/FeatureGuide';
@@ -114,6 +115,11 @@ struct ComicHub {
   @StorageLink('readerTint') private tint: number = 0;
   @StorageLink('appInForeground') @Watch('foregroundChanged') private active: boolean = true;
   @State private view: ComicView = new ComicView();
+  @StorageLink('comicQueueChange') @Watch('queueUpdated') private queueStamp: number = 0;
+  private queueUpdated(): void {
+    if (this.alive && this.route === 'offline') this.refresh();
+  }
+
   @State private profile: ComicProfile = new ComicProfile();
   @State private favorites: BookRecord[] = [];
   @State private selection: string = '';
@@ -547,7 +553,7 @@ struct ComicHub {
     const sub = this.selected()?.subscription;
     const switching = sub && !sub.issues.some((c: ComicIssue): boolean => c.id === issue.id);
     if (switching && !confirmed) {
-      this.getUIContext().showAlertDialog({title:'使用新目录？',message:'打开“' + issue.title + '”后，首张图读取成功才会替换收藏目录和阅读位置。旧记录会保存到本机恢复点。',
+      InkDialog.show(this.getUIContext(),{title:'使用新目录？',message:'打开“' + issue.title + '”后，首张图读取成功才会替换收藏目录和阅读位置。旧记录会保存到本机恢复点。',
         primaryButton:{value:'保留原目录',action:(): void => {}},
         secondaryButton:{value:'确认切换',action:(): void => { this.read(issue,true,startPage); }}
       });
@@ -583,7 +589,7 @@ struct ComicHub {
   }
 
   private resolve(row: ChapterRecord,retry: boolean): Promise<string> {
-    return this.service.resolve(this.view.work,this.issue,this.sheets,row,this.options.quality,retry);
+    return this.service.resolve(this.view.work,this.issue,this.sheets,row,ComicDisplay.quality(this.options,this.view.work.source),retry);
   }
 
   private decoded(row: ChapterRecord): void {
@@ -701,14 +707,14 @@ struct ComicHub {
     if (kind === 'back') { this.leave(); return; }
     if (kind === 'pull') { this.komgaProgress(false); return; }
     if (kind === 'send') {
-      this.getUIContext().showAlertDialog({title:'发送进度到 Komga？',message:'只发送当前分册的页码。出现超时时请先读取服务器进度再决定是否重试。',
+      InkDialog.show(this.getUIContext(),{title:'发送进度到 Komga？',message:'只发送当前分册的页码。出现超时时请先读取服务器进度再决定是否重试。',
         primaryButton:{value:'取消',action:(): void => {}},secondaryButton:{value:'发送',action:(): void => { this.komgaProgress(true); }}});
     } else if (kind === 'export') this.permission(true);
   }
 
   private permission(exporting: boolean,issues: ComicIssue[] = []): void {
     if (!['pixiv','komga'].includes(this.view.work.source)) return;
-    this.getUIContext().showAlertDialog({title:exporting ? '保存这一页？' : '保存 ' + issues.length + ' 个分册？',
+    InkDialog.show(this.getUIContext(),{title:exporting ? '保存这一页？' : '保存 ' + issues.length + ' 个分册？',
       message:'仅在拥有作品或获得授权且站点允许时保存。离线页仅存本机，清理缓存不会删除。',
       primaryButton:{value:'取消',action:(): void => {}},secondaryButton:{value:'已获授权，保存',action:(): void => {
         if (exporting) { this.saveImage(); return; }
@@ -727,7 +733,7 @@ struct ComicHub {
   private toggleSaved(): void {
     const w = this.view.work;
     if (this.selected()) {
-      this.getUIContext().showAlertDialog({title:'取消收藏？',message:'从本机书架移除，保留最近浏览和已保存的离线页。可在本机恢复点找回。',
+      InkDialog.show(this.getUIContext(),{title:'取消收藏？',message:'从本机书架移除，保留最近浏览和已保存的离线页。可在本机恢复点找回。',
         primaryButton:{value:'取消',action:(): void => {}},secondaryButton:{value:'移出书架',action:(): void => {
           try { this.service.library.forget(w); this.refresh(); }
           catch(e) { this.toast(comicError(e)); }
@@ -744,7 +750,7 @@ struct ComicHub {
   private requestTranslation(): void {
     const frame = this.view;
     const source = frame.work.source;
-    this.getUIContext().showAlertDialog({title:'将公开文字发给翻译服务？',message:(source === 'pixiv' ? '发送本作公开的标题、简介及标签。' :
+    InkDialog.show(this.getUIContext(),{title:'将公开文字发给翻译服务？',message:(source === 'pixiv' ? '发送本作公开的标题、简介及标签。' :
       '只发送公开的作品简介。') + '接收方为你设置的 LibreTranslate 服务，不发送图片、账号或阅读记录。',
       primaryButton:{value:'取消',action:(): void => {}},secondaryButton:{value:'发送并翻译',action:(): void => {
         this.service.metadata.translate(frame.work,true).then((text: string): void => { if (this.alive) frame.translation = text; })
@@ -1972,14 +1978,65 @@ struct ComicHub {
   }
 
   private clearHistory(): void {
-    this.getUIContext().showAlertDialog({title:'清空最近浏览？',message:'收藏中的阅读进度会保留，未收藏作品的试读位置将移除。',
+    InkDialog.show(this.getUIContext(),{title:'清空最近浏览？',message:'收藏中的阅读进度会保留，未收藏作品的试读位置将移除。',
       primaryButton:{value:'取消',action:(): void => {}},secondaryButton:{value:'清空',action:(): void => {
         this.modify((p: ComicProfile): void => { p.history = []; });
       }}});
   }
 
+  @State private chosenJobs: string[] = [];
+  @State private manageJobs: boolean = false;
+
+  private taskId(j: ComicJob): string { return JSON.stringify([j.key,j.issue.id,String(j.at)]); }
+
+  private chooseTask(j: ComicJob): void {
+    const id = this.taskId(j);
+    this.chosenJobs = this.chosenJobs.includes(id) ? this.chosenJobs.filter((key):boolean => key !== id) :
+      this.chosenJobs.concat(id);
+  }
+
+  private applyJobs(operation: string): void {
+    const jobs = this.profile.jobs.filter((j): boolean => this.chosenJobs.includes(this.taskId(j)));
+    if (!jobs.length) return;
+    const run = ():void => {
+      try {
+        this.downloads.batch(jobs,operation);
+        this.chosenJobs = [];
+        this.manageJobs = false;
+        if (operation === 'resume') this.runQueue();
+      } catch (error) { this.toast(comicError(error)); }
+    };
+    if (operation !== 'remove') { run(); return; }
+    InkDialog.show(this.getUIContext(),{title:'移除 ' + jobs.length + ' 份离线副本？',
+      message:'停止所选下载并删除本机离线图片。保留收藏、阅读位置、其他分册及原书库文件。',
+      primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'移除',action:run}});
+  }
+
+  @Builder
+  private manageOffline() {
+    Row() {
+      Text(this.manageJobs ? '已选 ' + this.chosenJobs.length + ' 份' : '下载任务 · ' + this.profile.jobs.length)
+        .fontSize(15).fontWeight(FontWeight.Bold).layoutWeight(1).fontColor($r('app.color.ui_text_primary'))
+      if (this.manageJobs) {
+        Button('全选').height(42).fontSize(14).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .onClick(() => { this.chosenJobs = this.profile.jobs.map((j):string => this.taskId(j)); })
+      }
+      Button(this.manageJobs ? '取消' : '多选').height(42).fontSize(14).fontColor(this.accent()).backgroundColor(Color.Transparent)
+        .onClick(() => { this.chosenJobs = []; this.manageJobs = !this.manageJobs; })
+    }.width('100%').margin({top:12})
+    if (this.manageJobs) {
+      Row({space:8}) {
+        ComicAction({title:'暂停',open:():void => this.applyJobs('pause')}).layoutWeight(1)
+        ComicAction({title:'继续',open:():void => this.applyJobs('resume')}).layoutWeight(1)
+        ComicAction({title:'移除',open:():void => this.applyJobs('remove')}).layoutWeight(1)
+      }.width('100%').enabled(!!this.chosenJobs.length).opacity(this.chosenJobs.length ? 1 : 0.45)
+        .transition(TransitionEffect.OPACITY.animation({duration:190}))
+    }
+  }
+
+
   private removeJob(job: ComicJob): void {
-    this.getUIContext().showAlertDialog({title:'移除这份离线副本？',message:'仅移除此分册的离线页，不影响原书库和本机收藏。',
+    InkDialog.show(this.getUIContext(),{title:'移除这份离线副本？',message:'仅移除此分册的离线页，不影响原书库和本机收藏。',
       primaryButton:{value:'取消',action:(): void => {}},secondaryButton:{value:'移除',action:(): void => {
         try { this.downloads.remove(job); } catch(e) { this.toast(comicError(e)); }
       }}});
@@ -2078,17 +2135,26 @@ struct ComicHub {
       },(b: BookRecord): string => b.id + ':' + b.currentPageIndex)
     }.panelStyle()
     this.caption('清除临时图片缓存会保留已下载的章节。')
+    if (this.profile.jobs.length) { this.manageOffline() }
     ForEach(this.profile.jobs,(job: ComicJob) => {
       Column({space:10}) {
         Text(this.offlineTitle(job)).fontWeight(FontWeight.Medium).fontSize(16).width('100%').fontColor($r('app.color.ui_text_primary'))
         Progress({value:job.completed,total:Math.max(1,job.pages)}).width('100%').color(this.accent())
         Text(job.state + ' · ' + job.completed + '/' + job.pages + (job.message ? ' · ' + job.message : ''))
           .fontSize(13).width('100%').fontColor($r('app.color.ui_text_muted'))
+        if (this.manageJobs) {
+          Button(this.chosenJobs.includes(this.taskId(job)) ? '已选中' : '选择分册',{type:ButtonType.Normal})
+            .height(42).width('100%').borderRadius(12).fontSize(15)
+            .backgroundColor(this.chosenJobs.includes(this.taskId(job)) ? this.fill() : InkTheme.soft(this.tint))
+            .fontColor(this.chosenJobs.includes(this.taskId(job)) ? Color.White : this.accent())
+            .onClick(() => this.chooseTask(job))
+        } else {
         Row({space:8}) {
           ComicAction({title:job.state === '保存中' ? '暂停' : job.state === '已保存' ? '打开' : '继续',
             open:(): void => this.handleJob(job)}).layoutWeight(1)
           ComicAction({title:'移除',open:(): void => this.removeJob(job)}).layoutWeight(1)
         }.width('100%')
+        }
       }.padding(16).margin({top:8}).panelStyle()
     },(j: ComicJob): string => j.key + j.issue.id + j.state + j.completed + j.message)
   }

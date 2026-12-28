@@ -1,5 +1,5 @@
 import { common, wantAgent } from '@kit.AbilityKit';
-import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
+import { TransferLease } from './TransferLease';
 import { BookRecord, OnlineBookResult } from '../model/Models';
 import { OnlineBookService, OnlineDownloadCancelToken } from './OnlineBookService';
 
@@ -47,7 +47,9 @@ export class OnlineDownloadManager {
     token: OnlineDownloadCancelToken): Promise<void> {
     let backgroundStarted = false;
     try {
-      backgroundStarted = await this.startContinuousTask(context);
+      backgroundStarted = await TransferLease.acquire(context);
+      AppStorage.setOrCreate<string>('onlineDownloadBackgroundNotice',backgroundStarted ? '' :
+        '系统未授予持续任务权限，下载将在应用前台继续');
       const service = new OnlineBookService(context);
       const book = await service.downloadToLibrary(result, format,
         (message: string, completed?: number, total?: number): void => {
@@ -74,37 +76,7 @@ export class OnlineDownloadManager {
     } finally {
       this.running = false;
       this.token = undefined;
-      if (backgroundStarted) {
-        try {
-          await backgroundTaskManager.stopBackgroundRunning(context);
-        } catch (error) {
-          // The system may already have stopped the task notification.
-        }
-      }
-    }
-  }
-
-  private async startContinuousTask(context: common.UIAbilityContext): Promise<boolean> {
-    try {
-      const agent = await wantAgent.getWantAgent({
-        wants: [{
-          bundleName: context.abilityInfo.bundleName,
-          abilityName: context.abilityInfo.name
-        }],
-        actionType: wantAgent.OperationType.START_ABILITY,
-        requestCode: 1001,
-        actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
-      });
-      if (agent === null) {
-        return false;
-      }
-      await backgroundTaskManager.startBackgroundRunning(context,
-        backgroundTaskManager.BackgroundMode.DATA_TRANSFER, agent);
-      return true;
-    } catch (error) {
-      AppStorage.setOrCreate<string>('onlineDownloadBackgroundNotice',
-        '系统未授予持续任务权限，下载将在应用前台继续');
-      return false;
+      if (backgroundStarted) await TransferLease.release();
     }
   }
 

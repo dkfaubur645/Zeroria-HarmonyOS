@@ -24,6 +24,7 @@ def generate(raw):
         with zipfile.ZipFile(buf,'w',zipfile.ZIP_DEFLATED) as z:
             for key,data in entries:z.writestr(key,data)
         (raw/('qa-'+name)).write_bytes(buf.getvalue())
+    (raw/'qa-large.png').write_bytes(png(1600,7200,74))
     (raw/'qa-picture.png').write_bytes(images[1][1])
 
 if __name__=='__main__':

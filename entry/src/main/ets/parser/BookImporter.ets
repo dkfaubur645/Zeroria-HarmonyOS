@@ -1,3 +1,4 @@
+import { ImportLine, ImportLog } from '../data/ImportLog';
 import { ComicArchive } from './ComicArchive';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs, picker, hash } from '@kit.CoreFileKit';
@@ -24,6 +25,7 @@ export class BookImporter {
   static async importSelection(context: common.UIAbilityContext, uris: string[], decide?: DuplicateChoice,
     folder: boolean = false): Promise<ImportResult> {
     const result = new ImportResult();
+    const log: ImportLine[] = [];
     const snapshot = LibraryStore.load(context);
 
     for (let index = 0; index < uris.length; index++) {
@@ -31,6 +33,7 @@ export class BookImporter {
       const fileName = BookImporter.fileNameFromUri(uri);
       const extension = folder ? 'cbz' : BookImporter.extensionOf(fileName);
       if (!['txt','epub','cbz','zip'].includes(extension)) {
+        log.push(new ImportLine(fileName,folder,'失败','','不支持的格式，请选择 TXT、EPUB、CBZ 或 ZIP'));
         result.errors.push(`${fileName}：仅支持 TXT、EPUB、CBZ 和 ZIP`);
         continue;
       }
@@ -63,6 +66,7 @@ export class BookImporter {
           item.fileType === parsed.fileType));
         const choice = matches.length && decide ? await decide(parsed.title, matches.length) : 'copy';
         if (choice === 'skip') {
+          log.push(new ImportLine(fileName,folder,'跳过'));
           LibraryStore.deleteBookFiles(context, bookId);
           continue;
         }
@@ -74,6 +78,7 @@ export class BookImporter {
           BookImporter.updateExistingBook(context, existing, parsed, originalPath, extension, `${bookDir}/media`);
           existing.comicFingerprint = fingerprint;
           LibraryStore.deleteBookFiles(context, bookId);
+          log.push(new ImportLine(fileName,folder,'已更新',existing.id));
           result.updatedCount++;
           continue;
         }
@@ -100,14 +105,29 @@ export class BookImporter {
         book.updatedAt = now;
         snapshot.books.push(book);
         result.books.push(book);
+        log.push(new ImportLine(fileName,folder,'已导入',book.id));
       } catch (error) {
+        log.push(new ImportLine(fileName,folder,'失败','',String(error) || '读取失败'));
         LibraryStore.deleteBookFiles(context, bookId);
         result.errors.push(`${fileName}：${String(error)}`);
       }
     }
 
     snapshot.books.sort((left: BookRecord, right: BookRecord) => right.updatedAt - left.updatedAt);
-    if (result.updatedCount || result.books.length) LibraryStore.commit(context, snapshot, 'import');
+    try {
+      if (result.updatedCount || result.books.length) LibraryStore.commit(context, snapshot, 'import');
+    } catch (err) {
+      for (const item of log) {
+        if (!item.book) continue;
+        item.status = '失败';
+        item.book = '';
+        item.error = '书架保存失败，请重新选择文件';
+      }
+      throw err as Error;
+    } finally {
+      try { ImportLog.append(context,log); }
+      catch (_) { result.errors.push('未能保存导入记录，请检查存储空间'); }
+    }
     return result;
   }
 

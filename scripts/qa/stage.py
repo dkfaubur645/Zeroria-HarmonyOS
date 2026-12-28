@@ -35,6 +35,8 @@ for f in ets.rglob('*.ets'):
         assert "return 'qa.zeroria.secure.'" in t
         t=t.replace('export class PrivateStore {', '''export class PrivateStore {
   static qaOnly(): boolean { return PrivateStore.alias('probe') === 'qa.zeroria.secure.probe'; }''')
+    if f.name == 'ComicSchedule.ets':
+        t=t.replace('ID: number = 6218','ID: number = 6219').replace('isPersisted: true','isPersisted: false')
     if f.name == 'Fanqie.ets':
         assert "'qa.novelreader.fanqie.v1'" in t
         t=t.replace('export class Fanqie {', '''export class Fanqie {
@@ -46,12 +48,29 @@ for f in ets.rglob('*.ets'):
         if re.search(r'\.(?:filesDir|cacheDir)\b',line) and '/qa_parity' not in line: sys.exit('unscoped path in ' + f.name)
         if 'getPreferencesSync(' in line and "'qa_' + " not in line: sys.exit('unscoped preferences in ' + f.name)
     f.write_text(t)
+service = ets/'data/OnlineBookService.ets'
+trial = service.read_text()
+at = trial.index('    await this.ensureSources();', trial.index('  async trial('))
+service.write_text(trial[:at] + """    if (result.sourceId === 'qa_fixture') {
+      token.throwIfCancelled();
+      return ('第 ' + (index + 1) + ' 章，山川相缪，郁乎苍苍。清风徐来，水波不兴。\\n白露横江，水光接天。纵一苇之所如，凌万顷之茫然。\\n').repeat(32);
+    }
+""" + trial[at:])
 d = ets/'qa'
 d.mkdir(exist_ok=True)
 for f in Path(__file__).parent.glob('*.ets'):
     if f.name.endswith('.test.ets'):
         shutil.copy2(f,DEST/'entry/src/ohosTest/ets/test/Ability.test.ets')
     else: shutil.copy2(f,d/f.name)
+index=ets/'pages/Index.ets'
+screen="import { Motion } from '../qa/Motion';\n" + index.read_text()
+last=screen.rindex("    .height('100%')")
+screen=screen[:last]+"    .id('zMotionRoot')\n"+screen[last:]
+for name in ['setShelf','openUtility','closeUtility','toggleMoreMenu','turnPageByTap',
+             'toggleReaderControls','openSettings','closeSettings','openCatalog','closeCatalog']:
+    ix=screen.index('{',screen.index('  private '+name+'('))+1
+    screen=screen[:ix]+"\n    Motion.next(this.getUIContext(),'"+name+"');"+screen[ix:]
+index.write_text(screen)
 hub=ets/'pages/ComicHub.ets'
 hub.write_text("import { ComicFixture } from '../qa/ComicFixture';\n" + hub.read_text().replace(
     'new ComicService(this.context())',

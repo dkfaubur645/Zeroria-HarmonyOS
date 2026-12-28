@@ -1,3 +1,4 @@
+import { InkDialog } from './InkDialog';
 import { common } from '@kit.AbilityKit';
 import { LibraryStore } from '../data/LibraryStore';
 
@@ -14,7 +15,7 @@ export struct BlockedShelf {
   }
 
   private confirm(point: string): void {
-    this.getUIContext().showAlertDialog({
+    InkDialog.show(this.getUIContext(),{
       title:'恢复本机书库？',
       message:'先单独保留原索引，再从所选时间恢复。云端不会改动，恢复后请重新确认同步范围。',
       primaryButton:{value:'取消',action:(): void => {}},

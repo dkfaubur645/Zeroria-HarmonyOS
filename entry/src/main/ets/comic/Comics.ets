@@ -202,6 +202,7 @@ export class ComicProfile {
   columns: number = 2;
   script: string = '';
   timed: boolean = false;
+  trackWifi: boolean = false;
   notify: boolean = false;
   wifi: boolean = true;
   lastCheck: number = 0;

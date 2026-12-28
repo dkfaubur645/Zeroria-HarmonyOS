@@ -34,6 +34,7 @@ const asset={
   addSync:q=>store.set(alias(q),q),removeSync:q=>store.delete(alias(q))
 };
 const kits={
+  '@kit.RemoteCommunicationKit':{},
   '@kit.NotificationKit':{},'@kit.AbilityKit':{},'@kit.ArkData':{},'@kit.ArkWeb':{},'@kit.NetworkKit':{},'@kit.ImageKit':{},
   '@kit.BasicServicesKit':{},'@kit.BackgroundTasksKit':{},'@kit.AssetStoreKit':{asset},
   '@kit.CoreFileKit': {fileIo,statfs:{getFreeSizeSync:()=>2**38},hash:{hash:async p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex')}},

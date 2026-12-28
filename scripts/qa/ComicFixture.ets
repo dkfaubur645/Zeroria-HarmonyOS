@@ -16,6 +16,8 @@ export class ComicFixture implements ComicPort {
   private page: number = 1;
   blockPage: boolean = false;
   firstPageCalls: number = 0;
+  private delayed: boolean = false;
+  private inBackground: number = 0;
   private pix: string = '{"id":"520","userId":"44","userName":"示例画师","title":"雲と空","description":"Example","illustType":1,' +
     '"pageCount":3,"url":"https://i.pximg.net/test.jpg","xRestrict":0,"restrict":0,"tags":["空"],' +
     '"titleCaptionTranslation":{"workTitle":"云和天空","workCaption":"测试专用的三张色卡"}}';
@@ -40,6 +42,10 @@ export class ComicFixture implements ComicPort {
       }
       if (uri.endsWith('/file') && req.headers['Range'] === 'bytes=0-0') return new ComicReply(206,DataCodec.encode('P'));
       if (uri.endsWith('/pages/1')) this.firstPageCalls++;
+      if (this.delayed && uri.includes('/pages/')) {
+        await new Promise<void>((resolve) => setTimeout(resolve,1100));
+        if (AppStorage.get<boolean>('appInForeground') === false) this.inBackground++;
+      }
       if (this.blockPage && uri.endsWith('/pages/2')) return new ComicReply(503,new Uint8Array(0));
       if (uri.includes('/pages/') || uri.endsWith('thumbnail')) return new ComicReply(200,this.image);
     }
@@ -67,7 +73,29 @@ export class ComicFixture implements ComicPort {
     return new ComicReply(403,new Uint8Array(0));
   }
 
-  async queue(ctx: common.UIAbilityContext): Promise<string> {
+  async restart(ctx: common.UIAbilityContext): Promise<string> {
+    const service = new ComicService(ctx,this);
+    const queue = new ComicQueue(service);
+    const p = service.library.profile();
+    const row = p.jobs.find((j):boolean => j.key.startsWith('komga:'));
+    if (!row || !row.completed || row.completed >= 3) throw new Error('进程未在中间页中断');
+    queue.batch([row],'pause');
+    await queue.run();
+    const paused = service.library.profile().jobs.find((j):boolean => j.key === row.key);
+    if (!paused?.paused || paused.completed !== row.completed) throw new Error('暂停失败');
+    queue.batch([row],'resume');
+    await queue.run();
+    const saved = service.library.profile().jobs.find((j):boolean => j.key === row.key);
+    if (this.firstPageCalls || saved?.completed !== 3) throw new Error('重复请求');
+    const book = service.library.book(row.key);
+    queue.batch([row],'remove');
+    const after = service.library.book(row.key);
+    const kept = book && after && book.id === after.id && book.currentPageIndex === after.currentPageIndex;
+    return 'interrupted=' + row.completed + ' reused=true complete=3 kept=' + !!kept +
+      ' removed=' + !service.library.profile().jobs.some((j):boolean => j.key === row.key);
+  }
+
+  async queue(ctx: common.UIAbilityContext, background: boolean = false): Promise<string> {
     const service = new ComicService(ctx,this);
     const library = service.library;
     const personal = PersonalLibrary.create(service.api,'komga','https://example.invalid/sub/','','test-only');
@@ -81,6 +109,12 @@ export class ComicFixture implements ComicPort {
     for (const j of library.profile().jobs) if (j.key === key) download.remove(j);
     library.add(service.api,work,issues,'','');
     download.enqueue(work,[issues[0]],true);
+    if (background) {
+      this.delayed = true;
+      await download.run();
+      const item = library.profile().jobs.find((job): boolean => job.key === key);
+      return 'state=' + item?.state + ' pages=' + item?.completed + ' background=' + this.inBackground;
+    }
     this.blockPage = true;
     await download.run();
     const interrupted = library.profile().jobs[0];

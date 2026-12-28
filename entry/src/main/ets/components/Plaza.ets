@@ -577,7 +577,7 @@ export struct Plaza {
         Text('广场').fontSize(28).fontFamily('serif').fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.ui_text_primary')).layoutWeight(1)
         this.channelPicker()
-      }.width('100%').padding({ left: 2, top: 26, bottom: 10 })
+      }.width('100%').padding({ left: 2, top: 2, bottom: 10 })
       Row() {
         ForEach(['起点中文网','番茄小说'], (site: string, index: number) => {
           Button(site, { type: ButtonType.Normal }).fontSize(15).fontWeight(FontWeight.Bold)

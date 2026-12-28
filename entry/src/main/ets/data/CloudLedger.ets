@@ -42,6 +42,7 @@ export class CloudAnnotation {
   summary?: string;
   selectedText?: string;
   noteText?: string;
+  replyTo?: string;
   color?: number;
   createdAt: number = 0;
   updatedAt: number = 0;
@@ -234,6 +235,7 @@ export class CloudLedger {
         if (!a || !CloudLedger.validId(a.syncId) || a.bookSyncId !== id || seen.has(a.syncId) ||
           !nonnegative(a.chapterIndex) || !nonnegative(a.pageIndex) || !nonnegative(a.pageStartOffset) ||
           !nonnegative(a.createdAt) || !nonnegative(a.updatedAt) || (a.color !== undefined && !Number.isSafeInteger(a.color)) ||
+          (a.replyTo !== undefined && !CloudLedger.validId(a.replyTo)) ||
           (a.noteText !== undefined && typeof a.noteText !== 'string') ||
           (a.selectedText !== undefined && typeof a.selectedText !== 'string') ||
           (a.summary !== undefined && typeof a.summary !== 'string') ||
@@ -308,7 +310,7 @@ export class CloudLedger {
   }
 
   static distinct(a: CloudAnnotation, b: CloudAnnotation): boolean {
-    return (a.noteText ?? '') !== (b.noteText ?? '') || (a.selectedText ?? '') !== (b.selectedText ?? '') ||
+    return a.replyTo !== b.replyTo || (a.noteText ?? '') !== (b.noteText ?? '') || (a.selectedText ?? '') !== (b.selectedText ?? '') ||
       (a.color ?? 0x66ffe08a) !== (b.color ?? 0x66ffe08a) || (a.chapterIndex ?? 0) !== (b.chapterIndex ?? 0) ||
       (a.pageStartOffset ?? 0) !== (b.pageStartOffset ?? 0);
   }
