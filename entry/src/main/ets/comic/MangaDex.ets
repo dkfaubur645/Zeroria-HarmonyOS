@@ -110,10 +110,16 @@ export class MangaDex {
     const params: string[] = ['limit=20','offset=' + start,'contentRating%5B%5D=safe',INCLUDE];
     if (q.term) params.push('title=' + encodeURIComponent(q.term.trim().slice(0,160)));
     if (['rating','latestUploadedChapter','followedCount'].includes(q.sort)) params.push('order%5B' + q.sort + '%5D=desc');
-    if (q.lang) params.push('availableTranslatedLanguage%5B%5D=' + encodeURIComponent(q.lang));
+    // Match Android's Chinese recommendation feed without narrowing keyword searches.
+    const chinese = q.lang === 'zh-all' || (!q.lang && !q.term.trim());
+    const language = q.lang === 'any' ? '' : chinese ? 'zh' : q.lang;
+    if (language) params.push('availableTranslatedLanguage%5B%5D=' + encodeURIComponent(language));
+    if (chinese) params.push('availableTranslatedLanguage%5B%5D=zh-hk');
     if (q.tag) params.push('includedTags%5B%5D=' + ComicTransport.id(q.tag,'mangadex'));
     if (q.status) params.push('status%5B%5D=' + encodeURIComponent(q.status));
-    if (q.original) params.push('originalLanguage%5B%5D=' + encodeURIComponent(q.original));
+    if (q.original === 'other') {
+      for (const code of ['ja','ko','zh']) params.push('excludedOriginalLanguage%5B%5D=' + code);
+    } else if (q.original) params.push('originalLanguage%5B%5D=' + encodeURIComponent(q.original));
     const reply = JSON.parse(await this.api.json(API + '/manga?' + params.join('&'))) as DexResult;
     if (!Array.isArray(reply.data)) throw new Error('漫画搜索接口已变化');
     const list = new ComicList();
@@ -123,7 +129,7 @@ export class MangaDex {
       const work = MangaDex.work(row);
       if (q.readable) {
         try {
-          if (!(await this.directory(work.id,q.lang || 'zh',true)).length) continue;
+          if (!(await this.directory(work.id,language || 'zh',true)).length) continue;
         } catch (e) { if (e.message === '已取消') throw new Error('已取消'); errors++; continue; }
       }
       list.items.push(work);

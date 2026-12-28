@@ -51,9 +51,11 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<boolean>('systemDarkMode', dark);
     if (this.mainWindow === undefined) return;
     try {
-      this.mainWindow.setWindowBackgroundColor(dark ? '#000000' : '#F7F4F1');
+      this.mainWindow.setWindowBackgroundColor(dark ? '#121317' : '#F5F5F7');
       this.mainWindow.setWindowSystemBarProperties({
-        navigationBarColor: dark ? '#000000' : '#F7F4F1',
+        statusBarColor: dark ? '#121317' : '#F5F5F7',
+        statusBarContentColor: dark ? '#FFFFFF' : '#202027',
+        navigationBarColor: dark ? '#121317' : '#F5F5F7',
         navigationBarContentColor: dark ? '#FFFFFF' : '#111111'
       }).catch((err: Error): void => {
         hilog.error(DOMAIN, 'testTag', 'Failed to update navigation colors: %{public}s', String(err));
@@ -92,9 +94,9 @@ export default class EntryAbility extends UIAbility {
     try {
       const mainWindow = windowStage.getMainWindowSync();
       this.mainWindow = mainWindow;
-      mainWindow.setWindowLayoutFullScreen(true);
-      // Keep the gesture/navigation area available, but hide the top status bar on every page.
-      mainWindow.setWindowSystemBarEnable(['navigation']);
+      mainWindow.setWindowLayoutFullScreen(false);
+      // Main pages keep the status bar. The reader owns its immersive session.
+      mainWindow.setWindowSystemBarEnable(['status', 'navigation']);
       this.updateReaderTopInset();
       mainWindow.on('avoidAreaChange', this.onAvoidAreaChanged);
       this.updateColorMode(this.context.config);
@@ -107,7 +109,12 @@ export default class EntryAbility extends UIAbility {
         hilog.error(DOMAIN, 'testTag', 'Failed to load the content. Cause: %{public}s', JSON.stringify(err));
         return;
       }
-      hilog.info(DOMAIN, 'testTag', 'Succeeded in loading the content.');
+      // Match the sans UI of the Android edition without changing system preferences.
+      try {
+        this.context.getApplicationContext().setFont('HarmonyOS Sans SC');
+      } catch (_) {
+        hilog.warn(DOMAIN, 'testTag', 'Using device default typeface');
+      }
     });
   }
 

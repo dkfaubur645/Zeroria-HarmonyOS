@@ -117,7 +117,7 @@ export class LibraryStore {
     if (snapshot.settings.lineHeight === undefined || snapshot.settings.lineHeight < 1.2 ||
       snapshot.settings.lineHeight > 2.2) snapshot.settings.lineHeight = defaults.lineHeight;
     if (snapshot.settings.themeMode === undefined || snapshot.settings.themeMode < 0 ||
-      snapshot.settings.themeMode > 3) snapshot.settings.themeMode = defaults.themeMode;
+      snapshot.settings.themeMode > 5) snapshot.settings.themeMode = defaults.themeMode;
     if (snapshot.settings.firstLineIndent === undefined) snapshot.settings.firstLineIndent = defaults.firstLineIndent;
     if (snapshot.settings.pageMargin === undefined || snapshot.settings.pageMargin < 8 ||
       snapshot.settings.pageMargin > 48) snapshot.settings.pageMargin = defaults.pageMargin;

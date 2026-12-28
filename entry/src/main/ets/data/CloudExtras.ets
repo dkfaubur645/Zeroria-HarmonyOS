@@ -29,7 +29,7 @@ export class CloudExtras {
       d['fontMode'] = r.fontMode;
       d['textSizeSp'] = r.textSize;
     } else if (group === 'theme') {
-      d['themeMode'] = [0,3,2,1][r.themeMode] ?? 0;
+      d['themeMode'] = [0,3,2,1,4,5][r.themeMode] ?? 0;
     } else if (group === 'layout') {
       d['readMode'] = r.readMode;
       d['pageMarginDp'] = r.pageMargin;
@@ -77,8 +77,8 @@ export class CloudExtras {
     };
     r.textSize = within('textSizeSp',14,32,r.textSize);
     r.fontMode = Math.floor(within('fontMode',0,2,r.fontMode));
-    const theme = within('themeMode',0,3,-1);
-    if (theme >= 0 && Number.isInteger(theme)) r.themeMode = [0,3,2,1][theme];
+    const theme = within('themeMode',0,5,-1);
+    if (theme >= 0 && Number.isInteger(theme)) r.themeMode = [0,3,2,1,4,5][theme];
     r.readMode = Math.round(within('readMode',0,1,r.readMode));
     r.pageMargin = within('pageMarginDp',8,48,r.pageMargin);
     r.lineHeight = within('lineSpacingMultiplier',1.2,2.2,r.lineHeight);

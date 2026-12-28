@@ -1,3 +1,8 @@
+import { curves } from '@kit.ArkUI';
+import { preferences } from '@kit.ArkData';
+import { ReaderTopBar, ReaderTray, ReaderStatus, ReaderSettingsSheet, ReaderPageText } from '../components/ReaderChrome';
+import { ReaderTypography } from '../data/ReaderTypography';
+import { InkTheme } from '../data/InkTheme';
 import { common } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
 import { LibraryStore } from '../data/LibraryStore';
@@ -13,12 +18,18 @@ class OnlineReaderParams {
 @Entry
 @Component
 struct OnlineReader {
+  @StorageLink('readerFollowSystem') private readerFollowSystem: boolean = false;
   @StorageLink('systemDarkMode') private systemDarkMode: boolean = false;
   @StorageLink('readerTint') private tint:number=0
-  private accent():ResourceColor{
-    const colors:ResourceColor[]=[$r('sys.color.brand'),'#64748B','#2972C6','#7952BA','#C04F75','#B85C37']
-    return colors[this.tint]
-  }
+  @StorageLink('readerTopInsetPx') private topInset: number = 0;
+  @State private fontFace: number = 0;
+  @State private gap: number = 0;
+  @State private indent: number = 2;
+  @State private catalog: boolean = false;
+  @State private scrolled: number = 0;
+  @State private bodyHeight: number = 0;
+  private accent(): ResourceColor { return InkTheme.accent(this.tint); }
+  private fontName(): string { return this.fontFace === 1 ? 'serif' : this.fontFace === 2 ? 'monospace' : 'HarmonyOS Sans'; }
   @State private webSrc: string = 'about:blank';
   @State private currentUrl: string = '';
   @State private bookTitle: string = '在线阅读';
@@ -33,10 +44,15 @@ struct OnlineReader {
   @State private loading: boolean = true;
   @State private settingsVisible: boolean = false;
   @State private textSize: number = 19;
-  @State private lineHeight: number = 1.65;
+  @State private lineHeight: number = 1.55;
   @State private themeMode: number = 0;
   @State private pageMargin: number = 22;
-  @State private readMode: number = 1;
+  @State private readMode: number = 0;
+  @StorageLink('readerCurl') private curl: boolean = false;
+  @State private fromPage: number = -1;
+  @State private turnProgress: number = 1;
+  private changed: boolean = false;
+  private turnTicket: number = 0;
   @State private pages: Array<string> = new Array<string>();
   @State private pageIndex: number = 0;
   @State private pendingDirection: number = 0;
@@ -63,6 +79,9 @@ struct OnlineReader {
     this.service = new OnlineBookService(context);
     const snapshot = LibraryStore.load(context);
     this.textSize = snapshot.settings.textSize;
+    this.fontFace = snapshot.settings.fontMode;
+    this.gap = snapshot.settings.paragraphGap;
+    this.indent = snapshot.settings.firstLineIndent;
     this.lineHeight = snapshot.settings.lineHeight;
     this.themeMode = snapshot.settings.themeMode;
     this.pageMargin = snapshot.settings.pageMargin;
@@ -73,10 +92,12 @@ struct OnlineReader {
   }
 
   aboutToDisappear(): void {
+    this.turnTicket++;
     this.saveSettings();
   }
 
   onBackPress(): boolean {
+    if (this.catalog) { this.catalog = false; return true; }
     if (this.settingsVisible) {
       this.settingsVisible = false;
       this.saveSettings();
@@ -97,14 +118,13 @@ struct OnlineReader {
       return;
     }
     this.controlsVisible = visible;
-    this.getUIContext().animateTo({ duration: visible ? 220 : 160, curve: visible ? Curve.EaseOut : Curve.EaseIn }, (): void => {
+    this.getUIContext().animateTo({ duration: visible ? 190 : 140, curve: Curve.EaseOut }, (): void => {
       this.controlsProgress = visible ? 1 : 0;
     });
   }
 
   private openSettings(): void {
     this.settingsVisible = true;
-    this.setControlsVisible(false);
   }
 
   private closeSettings(): void {
@@ -178,35 +198,40 @@ struct OnlineReader {
   }
 
   private saveSettings(): void {
+    if (!this.changed) return;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     const snapshot = LibraryStore.load(context);
     snapshot.settings.textSize = this.textSize;
+    snapshot.settings.fontMode = this.fontFace;
+    snapshot.settings.paragraphGap = this.gap;
+    snapshot.settings.firstLineIndent = this.indent;
     snapshot.settings.lineHeight = this.lineHeight;
     snapshot.settings.themeMode = this.themeMode;
     snapshot.settings.pageMargin = this.pageMargin;
     snapshot.settings.readMode = this.readMode;
     snapshot.settingsUpdatedAt = Date.now();
     LibraryStore.save(context, snapshot);
+    this.changed = false;
   }
 
   private readerBackground(): string {
-    return AppTheme.readerBackground(this.themeMode, this.systemDarkMode);
+    return AppTheme.readerBackground(this.readerFollowSystem ? 0 : this.themeMode, this.readerFollowSystem && this.systemDarkMode);
   }
 
   private readerTextColor(): string {
-    return AppTheme.readerTextColor(this.themeMode, this.systemDarkMode);
+    return AppTheme.readerTextColor(this.readerFollowSystem ? 0 : this.themeMode, this.readerFollowSystem && this.systemDarkMode);
   }
 
   private secondaryTextColor(): string {
-    return AppTheme.readerSecondaryTextColor(this.themeMode, this.systemDarkMode);
+    return AppTheme.readerSecondaryTextColor(this.readerFollowSystem ? 0 : this.themeMode, this.readerFollowSystem && this.systemDarkMode);
   }
 
-  private barBackground(): string {
-    return AppTheme.readerBarBackground(this.themeMode, this.systemDarkMode);
+  private topPadding(): number {
+    return Math.max(32, this.getUIContext().px2vp(this.topInset) + 8);
   }
 
   private readerSafeTop(): number {
-    return Math.max(56, Math.round(this.textSize * this.lineHeight + this.pageMargin + 12));
+    return Math.max(52, this.topPadding() + 12, Math.round(this.textSize * this.lineHeight + this.pageMargin));
   }
 
   private horizontalPadding(): number {
@@ -214,11 +239,30 @@ struct OnlineReader {
     return Math.max(this.pageMargin, centeredPadding);
   }
 
-  private settingsPanelHeight(): number {
-    if (this.viewportWidth > this.viewportHeight) {
-      return Math.min(360, Math.max(240, this.viewportHeight - 24));
+  private changeStyle(key: string, value: number): void {
+    if (key === 'curl') {
+      this.curl = value === 1;
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const db = preferences.getPreferencesSync(context,{name:'plaza'});
+      db.putSync('curl',this.curl);
+      db.flush();
+      return;
     }
-    return Math.min(390, Math.max(300, this.viewportHeight * 0.42));
+    this.changed = true;
+    if (key === 'mode') { this.setReadMode(value); return; }
+    if (key === 'theme') { this.themeMode = value; return; }
+    if (key === 'size') this.textSize = value;
+    if (key === 'line') this.lineHeight = value;
+    if (key === 'font') this.fontFace = value;
+    if (key === 'spacing') this.gap = value;
+    if (key === 'margin') this.pageMargin = value;
+    if (key === 'indent') this.indent = value;
+    if (this.readMode === 0) this.rebuildPages();
+  }
+
+  private progress(): number {
+    if (this.readMode === 0) return (this.pageIndex + 1) * 100 / Math.max(1,this.pages.length);
+    return Math.max(0,Math.min(100,(this.scrolled + this.viewportHeight) * 100 / Math.max(this.viewportHeight,this.bodyHeight)));
   }
 
   private scheduleExtraction(url: string): void {
@@ -297,11 +341,14 @@ struct OnlineReader {
   }
 
   private rebuildPages(): void {
+    this.turnTicket++;
+    this.fromPage = -1;
+    this.turnProgress = 1;
     const usableWidth = Math.max(180, this.viewportWidth - this.horizontalPadding() * 2);
     const output = new Array<string>();
     const paragraphs = this.content.split(/\n+/).map((value: string): string => value.trim())
       .filter((value: string): boolean => value.length > 0);
-    const fullText = paragraphs.map((paragraph: string): string => `　　${paragraph}`).join('\n\n');
+    const fullText = paragraphs.map((paragraph: string): string => ReaderTypography.prefix(this.indent) + paragraph).join('\n\n');
     let offset = 0;
     while (offset < fullText.length && output.length < 10000) {
       const remaining = fullText.substring(offset);
@@ -333,10 +380,13 @@ struct OnlineReader {
           }
         }
       }
-      const page = remaining.substring(0, end).trim();
+      if (end < remaining.length && remaining.charCodeAt(end) >= 0xDC00 && remaining.charCodeAt(end) <= 0xDFFF) {
+        end += end === 1 ? 1 : -1;
+      }
+      const page = remaining.substring(0, end).trimEnd();
       if (page.length > 0) output.push(page);
       offset += end;
-      while (offset < fullText.length && /\s/.test(fullText.charAt(offset))) offset++;
+      while (offset < fullText.length && fullText.charAt(offset) === '\n') offset++;
     }
     this.pages = output.length > 0 ? output : [this.content];
     this.pageIndex = Math.min(this.pageIndex, this.pages.length - 1);
@@ -350,26 +400,26 @@ struct OnlineReader {
         const titleSize = this.getUIContext().getMeasureUtils().measureTextSize({
           textContent: this.chapterTitle,
           constraintWidth: `${usableWidth}vp`,
-          fontSize: `${this.textSize + 5}fp`,
+          fontSize: `${this.textSize + 3}fp`,
           fontWeight: FontWeight.Bold
         });
-        availableHeight -= this.getUIContext().px2vp(Number(titleSize.height)) + 28;
+        availableHeight -= this.getUIContext().px2vp(Number(titleSize.height)) + 44;
       } catch (error) {
-        availableHeight -= (this.textSize + 5) * 1.4 + 28;
+        availableHeight -= (this.textSize + 3) * 1.4 + 44;
       }
     }
-    availableHeight = Math.max(this.textSize * this.lineHeight * 3, availableHeight);
+    availableHeight = Math.max(ReaderTypography.lineBox(this.textSize,this.lineHeight) * 3, availableHeight);
     try {
       const measured = this.getUIContext().getMeasureUtils().measureTextSize({
-        textContent: text,
+        textContent: text.replace(/\n\n/g,'\n'), fontFamily: this.fontName(),
         constraintWidth: `${usableWidth}vp`,
         fontSize: `${this.textSize}fp`,
-        lineHeight: `${this.textSize * this.lineHeight}vp`
+        lineHeight: `${ReaderTypography.lineBox(this.textSize,this.lineHeight)}vp`
       });
-      return Number(measured.height) <= this.getUIContext().vp2px(availableHeight);
+      return Number(measured.height) <= this.getUIContext().vp2px(availableHeight - ReaderTypography.spacing(text,this.gap));
     } catch (error) {
       const charactersPerLine = Math.max(6, Math.floor(usableWidth / (this.textSize * 1.15)));
-      const lines = Math.max(3, Math.floor(availableHeight / (this.textSize * this.lineHeight)) - 2);
+      const lines = Math.max(3, Math.floor(availableHeight / (ReaderTypography.lineBox(this.textSize,this.lineHeight))) - 2);
       return text.length <= charactersPerLine * lines;
     }
   }
@@ -397,10 +447,24 @@ struct OnlineReader {
     this.controller.loadUrl(url);
   }
 
+  private turnPage(target: number): void {
+    if (target < 0 || target >= this.pages.length || this.fromPage >= 0) return;
+    this.fromPage = this.pageIndex;
+    this.pageIndex = target;
+    this.turnProgress = 0;
+    const ticket = ++this.turnTicket;
+    this.getUIContext().animateTo({
+      duration:this.curl ? 260 : 280,
+      curve:this.curl ? curves.cubicBezierCurve(0.25,0,0.12,1) : curves.cubicBezierCurve(0.22,0,0,1),
+      onFinish:() => { if (this.turnTicket === ticket) this.fromPage = -1; }
+    }, () => { this.turnProgress = 1; });
+  }
+
   private previousPage(): void {
+    if (this.fromPage >= 0) return;
     this.setControlsVisible(false);
     if (this.readMode === 0 && this.pageIndex > 0) {
-      this.pageIndex--;
+      this.turnPage(this.pageIndex-1);
       return;
     }
     if (this.previousSitePageUrl.length > 0) {
@@ -412,9 +476,10 @@ struct OnlineReader {
 
   private userScrolled:boolean=false
   private nextPage(): void {
+    if (this.fromPage >= 0) return;
     this.setControlsVisible(false);
     if (this.readMode === 0 && this.pageIndex + 1 < this.pages.length) {
-      this.pageIndex++;
+      this.turnPage(this.pageIndex+1);
       return;
     }
     if (this.nextSitePageUrl.length > 0) {
@@ -431,6 +496,37 @@ struct OnlineReader {
     }
   }
 
+  private slideOffset(prior: boolean): number {
+    if (this.curl || this.fromPage < 0) return 0;
+    const width = this.pageIndex > this.fromPage ? this.viewportWidth : -this.viewportWidth;
+    return width * (prior ? -this.turnProgress : 1-this.turnProgress);
+  }
+
+  @Builder
+  private pageFrame(prior: boolean) {
+    Column() {
+      if ((prior ? this.fromPage : this.pageIndex) === 0) {
+        Text(this.chapterTitle).fontSize(this.textSize + 3).fontWeight(FontWeight.Bold)
+          .fontColor(this.readerTextColor()).textAlign(TextAlign.Center).width('100%').margin({bottom:44})
+      }
+      ReaderPageText({
+        glyphs:this.pages[prior ? this.fromPage : this.pageIndex] ?? this.content,ink:this.readerTextColor(),
+        face:this.fontName(),fontPoints:this.textSize,line:ReaderTypography.lineBox(this.textSize,this.lineHeight),gap:this.gap
+      })
+    }.width('100%').height('100%').justifyContent(FlexAlign.Start)
+      .padding({left:this.horizontalPadding(),right:this.horizontalPadding(),top:this.readerSafeTop(),bottom:46})
+      .backgroundColor(this.readerBackground())
+      .translate({x:this.slideOffset(prior)})
+      .opacity(prior ? 1 - this.turnProgress*(this.curl ? 0.82 : 0.65) :
+        this.curl ? this.turnProgress : 0.58+this.turnProgress*0.42)
+      .scale({x:!this.curl ? 1 : prior ? 1-0.08*this.turnProgress : 0.96+0.04*this.turnProgress, y:1})
+      .rotate({x:0,y:1,z:0,centerX:this.pageIndex > this.fromPage ? '0%' : '100%',centerY:'50%',perspective:1200,
+        angle:!this.curl || this.fromPage < 0 ? 0 : (this.pageIndex > this.fromPage ? -1 : 1) *
+          (prior ? 10*this.turnProgress : -8*(1-this.turnProgress))})
+      .accessibilityLevel(prior ? 'no-hide-descendants' : 'auto')
+      .hitTestBehavior(prior ? HitTestMode.None : HitTestMode.Default)
+  }
+
   @Builder
   private ReaderBody() {
     if (this.loading && this.content.length === 0) {
@@ -438,7 +534,7 @@ struct OnlineReader {
         LoadingProgress()
           .width(42)
           .height(42)
-          .color('#567562')
+          .color(this.accent())
         Text(this.statusText)
           .fontSize(14)
           .fontColor(this.secondaryTextColor())
@@ -470,20 +566,20 @@ struct OnlineReader {
       Scroll() {
         Column() {
           Text(this.chapterTitle)
-            .fontSize(21)
+            .fontSize(this.textSize + 3)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.readerTextColor())
             .textAlign(TextAlign.Center)
             .width('100%')
-            .margin({ top: this.readerSafeTop(), bottom: 32 })
+            .margin({ top: this.readerSafeTop(), bottom: 44 })
           ForEach(this.content.split(/\n+/).filter((value: string): boolean => value.trim().length > 0),
             (paragraph: string, index: number) => {
-              Text(`　　${paragraph.trim()}`)
+              Text(ReaderTypography.prefix(this.indent) + paragraph.trim()).fontFamily(this.fontName())
                 .fontSize(this.textSize)
                 .fontColor(this.readerTextColor())
-                .lineHeight(this.textSize * this.lineHeight)
+                .lineHeight(ReaderTypography.lineBox(this.textSize,this.lineHeight))
                 .width('100%')
-                .margin({ bottom: 12 })
+                .margin({ bottom: this.gap })
                 .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
                 .copyOption(CopyOptions.LocalDevice)
             }, (paragraph: string, index: number): string => `${index}_${paragraph.length}`)
@@ -507,43 +603,24 @@ struct OnlineReader {
         }
         .width('100%')
         .padding({ left: this.horizontalPadding(), right: this.horizontalPadding() })
+        .onAreaChange((_,area): void => { this.bodyHeight = Number(area.height); })
       }
       .width('100%')
       .height('100%')
+      .align(Alignment.Top)
       .scrollBar(BarState.Off)
-      .onDidScroll((x:number,y:number): void => { if(y>0)this.userScrolled=true;this.setControlsVisible(false) })
+      .onDidScroll((x:number,y:number): void => {
+        if (y > 0) this.userScrolled = true;
+        this.scrolled = Math.max(0, this.scrolled + y);
+        if (!this.settingsVisible && !this.catalog) this.setControlsVisible(false);
+      })
       .onReachEnd(()=>{ if(this.userScrolled && !this.loading){this.userScrolled=false;this.nextPage()} })
       .onTouch((event: TouchEvent): void => this.handleReaderTouch(event))
     } else {
-      Column() {
-        if (this.pageIndex === 0) {
-          Text(this.chapterTitle)
-            .fontSize(this.textSize + 5)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.readerTextColor())
-            .textAlign(TextAlign.Center)
-            .width('100%')
-            .margin({ bottom: 28 })
-        }
-        Text(this.pages.length > 0 ? this.pages[this.pageIndex] : this.content)
-          .fontSize(this.textSize)
-          .fontColor(this.readerTextColor())
-          .lineHeight(this.textSize * this.lineHeight)
-          .width('100%')
-          .layoutWeight(1)
-          .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
-          .copyOption(CopyOptions.LocalDevice)
-        Text(`${this.pageIndex + 1}/${Math.max(1, this.pages.length)}`)
-          .fontSize(12)
-          .fontColor(this.secondaryTextColor())
-          .width('100%')
-          .textAlign(TextAlign.End)
-          .margin({ bottom: 8 })
-      }
-      .width('100%')
-      .height('100%')
-      .padding({ left: this.horizontalPadding(), right: this.horizontalPadding(),
-        top: this.readerSafeTop(), bottom: 46 })
+      Stack({alignContent: Alignment.TopStart}) {
+        this.pageFrame(false)
+        if (this.fromPage >= 0) { this.pageFrame(true) }
+      }.width('100%').height('100%').clip(true)
       .onTouch((event: TouchEvent): void => this.handleReaderTouch(event))
     }
   }
@@ -551,200 +628,85 @@ struct OnlineReader {
   @Builder
   private SettingsPanel() {
     if (this.settingsVisible) {
-      Column() {
-        Blank()
-          .width('100%')
-          .layoutWeight(1)
-          .onClick((): void => {
-            this.closeSettings();
-          })
-        Scroll() {
-        Column() {
-          Row() {
-            Text('阅读设置')
-              .fontSize(20)
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.ui_text_primary'))
-            Blank()
-            Text('完成')
-              .fontSize(16)
-              .fontColor(this.accent())
-              .onClick((): void => this.closeSettings())
-          }
-          .width('100%')
-          Row() {
-            Text('翻页')
-              .fontSize(14)
-              .fontColor(this.readMode === 0 ? $r('app.color.ui_text_on_accent') : $r('app.color.ui_text_primary'))
-              .textAlign(TextAlign.Center)
-              .layoutWeight(1)
-              .height(40)
-              .borderRadius(20)
-              .backgroundColor(this.readMode === 0 ? $r('app.color.ui_accent') : $r('app.color.ui_surface_button'))
-              .margin({ right: 8 })
-              .onClick((): void => this.setReadMode(0))
-            Text('滚动')
-              .fontSize(14)
-              .fontColor(this.readMode === 1 ? $r('app.color.ui_text_on_accent') : $r('app.color.ui_text_primary'))
-              .textAlign(TextAlign.Center)
-              .layoutWeight(1)
-              .height(40)
-              .borderRadius(20)
-              .backgroundColor(this.readMode === 1 ? $r('app.color.ui_accent') : $r('app.color.ui_surface_button'))
-              .onClick((): void => this.setReadMode(1))
-          }
-          .width('100%')
-          .margin({ top: 18 })
-          Text(`字号  ${Math.round(this.textSize)}`)
-            .fontSize(14)
-            .fontColor($r('app.color.ui_text_secondary'))
-            .width('100%')
-            .margin({ top: 22 })
-          Slider({ value: this.textSize, min: 14, max: 32, step: 1 })
-            .selectedColor('#486555')
-            .onChange((value: number): void => {
-              this.textSize = value;
-              if (this.readMode === 0) this.rebuildPages();
-            })
-          Text(`行距  ${this.lineHeight.toFixed(1)}`)
-            .fontSize(14)
-            .fontColor($r('app.color.ui_text_secondary'))
-            .width('100%')
-            .margin({ top: 12 })
-          Slider({ value: this.lineHeight, min: 1.2, max: 2.2, step: 0.1 })
-            .selectedColor('#486555')
-            .onChange((value: number): void => {
-              this.lineHeight = value;
-              if (this.readMode === 0) this.rebuildPages();
-            })
-          Text(`页边距  ${Math.round(this.pageMargin)}`)
-            .fontSize(14)
-            .fontColor($r('app.color.ui_text_secondary'))
-            .width('100%')
-            .margin({ top: 12 })
-          Slider({ value: this.pageMargin, min: 12, max: 40, step: 2 })
-            .selectedColor('#486555')
-            .onChange((value: number): void => {
-              this.pageMargin = value;
-              if (this.readMode === 0) this.rebuildPages();
-            })
-          Row() {
-            ForEach(['默认', '纸张', '护眼', '夜间'], (label: string, index: number) => {
-              Text(label)
-                .layoutWeight(1)
-                .height(40)
-                .fontSize(14)
-                .fontColor(this.themeMode === index ? $r('app.color.ui_text_on_accent') : $r('app.color.ui_text_primary'))
-                .textAlign(TextAlign.Center)
-                .borderRadius(20)
-                .backgroundColor(this.themeMode === index ? $r('app.color.ui_accent') : $r('app.color.ui_surface_button'))
-                .margin({ right: index < 3 ? 8 : 0 })
-                .onClick((): void => { this.themeMode = index; })
-            })
-          }
-          .width('100%')
-          .margin({ top: 20, bottom: 10 })
-          Text('在线阅读不会保存书签、笔记和进度，下载到书架后可使用完整本地阅读功能。')
-            .fontSize(12)
-            .fontColor($r('app.color.ui_text_muted'))
-            .width('100%')
-        }
-        .width('100%')
-        .padding({ left: 22, right: 22, top: 20, bottom: 24 })
-        }
-        .width('100%')
-        .height(this.settingsPanelHeight())
-        .scrollBar(BarState.Off)
-        .backgroundColor($r('app.color.ui_surface'))
-        .borderRadius({ topLeft: 22, topRight: 22 })
-        .shadow({ radius: 22, color: '#33000000', offsetY: -4 })
-      }
-      .width('100%')
-      .height('100%')
-      .backgroundColor('#22000000')
+      Column().width('100%').height('100%').onClick(() => this.closeSettings())
+      ReaderSettingsSheet({
+        mode:this.readMode, fontPoints:this.textSize, line:this.lineHeight, font:this.fontFace,
+        theme:this.themeMode, curl:this.curl, spacing:this.gap, indent:this.indent, marginValue:this.pageMargin, online:true,
+        change:(key:string,value:number): void => this.changeStyle(key,value),
+        done:(): void => this.closeSettings()
+      }).width('100%').height(Math.min(520,this.viewportHeight * 0.72)).position({left:0,bottom:0})
+        .transition(TransitionEffect.translate({y:32}).combine(TransitionEffect.OPACITY)
+          .animation({duration:190,curve:Curve.EaseOut}))
     }
   }
 
   @Builder
   private ReaderTopControls() {
-    Row() {
-      Text('‹')
-        .fontSize(34)
-        .fontColor($r('app.color.ui_reader_controls_text'))
-        .width(48)
-        .height(48)
-        .textAlign(TextAlign.Center)
-        .onClick((): void => this.getUIContext().getRouter().back())
-      Column() {
-        Text(this.bookTitle)
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.ui_reader_controls_text'))
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(`${this.sourceName} · 在线阅读`)
-          .fontSize(11)
-          .fontColor($r('app.color.ui_reader_controls_secondary'))
-          .maxLines(1)
-      }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Center)
-      Blank().width(48)
-    }
-    .height(88)
-    .width('100%')
-    .padding({ left: 8, right: 8, top: 28 })
-    .backgroundColor($r('app.color.ui_reader_controls'))
-    .opacity(this.controlsProgress)
-    .translate({ y: (this.controlsProgress - 1) * 88 })
-    .position({ x: 0, y: 0 })
-    .hitTestBehavior(this.controlsVisible ? HitTestMode.Default : HitTestMode.None)
+    ReaderTopBar({title:this.chapterTitle || this.bookTitle,top:this.topPadding(),
+      backLabel:'返回浏览器',back:():void => this.getUIContext().getRouter().back()})
+      .width('100%').position({x:0,y:0}).opacity(this.controlsProgress)
+      .translate({y:(this.controlsProgress-1)*20})
+      .accessibilityLevel(this.controlsVisible ? 'auto' : 'no-hide-descendants')
+      .hitTestBehavior(this.controlsVisible ? HitTestMode.Default : HitTestMode.None)
   }
 
   @Builder
   private ReaderBottomControls() {
+    ReaderTray({
+      online:true, compact:this.viewportHeight < 460,
+      progress:this.progress(), pageLabel:this.readMode === 0 ? (this.pageIndex+1)+'/'+this.pages.length : '',
+      previous:(this.readMode === 0 && this.pageIndex > 0) || this.previousSitePageUrl ? '上一页' : '上一章',
+      next:(this.readMode === 0 && this.pageIndex+1 < this.pages.length) || this.nextSitePageUrl ? '下一页' : '下一章',
+      canPrevious:!this.loading && ((this.readMode === 0 && this.pageIndex > 0) || !!this.previousSitePageUrl || !!this.previousUrl),
+      canNext:!this.loading && ((this.readMode === 0 && this.pageIndex+1 < this.pages.length) || !!this.nextSitePageUrl || !!this.nextUrl),
+      turn:(direction:number):void => { if (direction > 0) this.nextPage(); else this.previousPage(); },
+      action:(index:number):void => {
+        if (index === 3) this.openSettings();
+        if (index === 0) { this.setControlsVisible(false); this.catalog = true; }
+      }
+    }).width('100%').padding({left:10,right:10}).position({left:0,bottom:this.viewportHeight < 460 ? 16 : 32})
+      .opacity(this.settingsVisible ? 0 : this.controlsProgress)
+      .translate({y:(1-this.controlsProgress)*24})
+      .accessibilityLevel(this.controlsVisible && !this.settingsVisible ? 'auto' : 'no-hide-descendants')
+      .hitTestBehavior(this.controlsVisible && !this.settingsVisible ? HitTestMode.Default : HitTestMode.None)
+  }
+
+  @Builder
+  private chapterList() {
     Row() {
-      Text(this.readMode === 0 && this.pageIndex > 0 ? '上一页' :
-        (this.previousSitePageUrl.length > 0 ? '上一页' : '上一章'))
-        .fontSize(15)
-        .fontColor((this.pageIndex > 0 || this.previousSitePageUrl.length > 0 || this.previousUrl.length > 0) ?
-          '#F0ECE6' : '#77736F')
-        .width('25%')
-        .height(54)
-        .textAlign(TextAlign.Center)
-        .onClick((): void => this.previousPage())
-      Text('网页模式')
-        .fontSize(13)
-        .fontColor('#D8A64A')
-        .width('25%')
-        .height(54)
-        .textAlign(TextAlign.Center)
-      Text(this.readMode === 0 && this.pageIndex + 1 < this.pages.length ? '下一页' :
-        (this.nextSitePageUrl.length > 0 ? '下一页' : '下一章'))
-        .fontSize(15)
-        .fontColor((this.pageIndex + 1 < this.pages.length || this.nextSitePageUrl.length > 0 ||
-          this.nextUrl.length > 0) ? '#F0ECE6' : '#77736F')
-        .width('25%')
-        .height(54)
-        .textAlign(TextAlign.Center)
-        .onClick((): void => this.nextPage())
-      Text('设置')
-        .fontSize(15)
-        .fontColor($r('app.color.ui_reader_controls_text'))
-        .width('25%')
-        .height(54)
-        .textAlign(TextAlign.Center)
-        .onClick((): void => this.openSettings())
-    }
-    .height(64)
-    .width('100%')
-    .padding({ bottom: 10 })
-    .backgroundColor($r('app.color.ui_reader_controls'))
-    .border({ width: { top: 0.5 }, color: '#66807B76' })
-    .opacity(this.controlsProgress)
-    .translate({ y: (1 - this.controlsProgress) * 64 })
-    .position({ x: 0, y: Math.max(0, this.viewportHeight - 64) })
-    .hitTestBehavior(this.controlsVisible ? HitTestMode.Default : HitTestMode.None)
+      Column({space:12}) {
+        Text(this.bookTitle).fontSize(22).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary'))
+          .maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis}).width('100%')
+        Text('目录').fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.accent()).height(56).width('100%')
+          .textAlign(TextAlign.Center).backgroundColor($r('app.color.ui_surface')).borderRadius(18)
+        Scroll() {
+          Column({space:4}) {
+            if (this.previousSitePageUrl || this.previousUrl) {
+              Text(this.previousSitePageUrl ? '上一页' : '上一章').height(48).width('100%').padding({left:12})
+                .fontColor($r('app.color.ui_text_primary')).onClick(() => {
+                  this.catalog = false;
+                  if (this.previousSitePageUrl) this.loadSitePage(this.previousSitePageUrl,false);
+                  else this.loadChapter(this.previousUrl,-1);
+                })
+            }
+            Text(this.chapterTitle || this.sourceName).padding(12).width('100%').fontWeight(FontWeight.Bold)
+              .fontColor(this.accent()).backgroundColor(InkTheme.soft(this.tint)).borderRadius(14)
+              .onClick(() => { this.catalog = false; })
+            if (this.nextSitePageUrl || this.nextUrl) {
+              Text(this.nextSitePageUrl ? '下一页' : '下一章').height(48).width('100%').padding({left:12})
+                .fontColor($r('app.color.ui_text_primary')).onClick(() => {
+                  this.catalog = false;
+                  if (this.nextSitePageUrl) this.loadSitePage(this.nextSitePageUrl,true);
+                  else this.loadChapter(this.nextUrl,1);
+                })
+            }
+          }.width('100%')
+        }.layoutWeight(1).width('100%').align(Alignment.Top)
+      }.height('100%').width(Math.min(330,this.viewportWidth * 0.88))
+        .padding({left:22,right:22,top:this.topPadding(),bottom:18}).backgroundColor($r('app.color.ui_page_background'))
+      Blank().height('100%').layoutWeight(1).backgroundColor('#66000000').onClick(() => { this.catalog = false; })
+    }.width('100%').height('100%')
+      .transition(TransitionEffect.move(TransitionEdge.START).animation({duration:260,curve:Curve.EaseOut}))
   }
 
   build() {
@@ -788,14 +750,19 @@ struct OnlineReader {
           this.scheduleExtraction(event.url);
         })
 
+      if (this.content.length > 0) {
+        ReaderStatus({positionText:this.chapterTitle + '   ·   ' + (this.readMode === 0 ?
+          (this.pageIndex + 1) + ' / ' + this.pages.length : Math.round(this.progress()) + '%'),ink:this.readerTextColor()})
+      }
       this.ReaderTopControls()
       this.ReaderBottomControls()
 
       this.SettingsPanel()
+      if (this.catalog) { this.chapterList() }
     }
     .width('100%')
     .height('100%')
     .backgroundColor(this.readerBackground())
-    .safeAreaPadding({ top: 8, bottom: 8 })
+
   }
 }

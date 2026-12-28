@@ -95,7 +95,7 @@ test('both pages retain camera and gesture safe areas and scrollable navigation 
   const home = source.split('private HomePage() {')[1].split('private HomeStat(')[0];
   assert.match(shelf, /GridItem\(\) \{\s*Column\(\)\.height\(100\)/);
   assert.match(shelf, /\.contentEndOffset\(100\)/);
-  assert.match(home, /\.padding\(\{ top: 28, bottom: 100 \}\)/);
+  assert.match(home, /\.padding\(\{ top: 24, bottom: 106 \}\)/);
   assert.equal((source.match(/\.safeAreaPadding\(\{ top: 8 \}\)/g) || []).length, 2);
   assert.match(source, /\.safeAreaPadding\(\{ bottom: 8 \}\)/);
   assert.match(source, /barBottomMargin: 12/);

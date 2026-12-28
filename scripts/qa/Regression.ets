@@ -77,7 +77,7 @@ export class Regression {
       if (PrivateStore.get(key)) throw new Error('fixture credential');
     }
     Fanqie.clear();
-    for (const key of ['onboarding','plaza','discovery','fanqie_web_books']) {
+    for (const key of ['onboarding','plaza','discovery','fanqie_web_books','comic_links']) {
       await preferences.deletePreferences(ctx,'qa_' + key);
     }
     for (const dir of [ctx.filesDir + '/qa_parity',ctx.cacheDir + '/qa_parity']) {

@@ -1,8 +1,11 @@
+import { InkTheme } from '../data/InkTheme';
 import { common } from '@kit.AbilityKit';
 import { FanqieWeb } from '../data/FanqieWeb';
 
 @Component
 export struct PlatformAccountsSheet {
+  @State private stacked: boolean = false;
+  @StorageLink('readerTint') private tintIndex: number = 0;
   @Prop tint: ResourceColor = $r('sys.color.brand');
   @StorageLink('fanqieWebEnabled') private fanqieEnabled: boolean = false;
   onOpenFanqieLogin: () => void = () => {};
@@ -40,13 +43,13 @@ export struct PlatformAccountsSheet {
   @Builder
   private Badge(glyph: string, active: boolean) {
     Text(glyph)
-      .width(40)
-      .height(40)
+      .width(44)
+      .height(44)
       .fontSize(18)
       .fontWeight(FontWeight.Bold)
       .fontColor(active ? '#FFFFFF' : $r('app.color.ui_text_muted'))
       .textAlign(TextAlign.Center)
-      .backgroundColor(active ? '#DC4D2A' : $r('app.color.ui_surface_button'))
+      .backgroundColor(active ? '#DC4D2A' : $r('app.color.ui_background'))
       .borderRadius(13)
   }
 
@@ -64,7 +67,20 @@ export struct PlatformAccountsSheet {
     }
     .width('100%')
     .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-    .opacity(0.7)
+
+  }
+
+  private login(): void {
+    this.onClose();
+    this.onOpenFanqieLogin();
+  }
+
+  @Builder
+  private loginButton() {
+    Button(this.fanqieEnabled ? '管理' : '去登录', { type: ButtonType.Normal })
+      .height(48).fontSize(15).fontWeight(FontWeight.Bold)
+      .fontColor($r('app.color.ui_text_on_accent')).backgroundColor(InkTheme.fill(this.tintIndex))
+      .borderRadius(14).onClick(() => this.login())
   }
 
   build() {
@@ -82,20 +98,10 @@ export struct PlatformAccountsSheet {
               .fontColor($r('app.color.ui_text_secondary'))
           }
           .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
+          .layoutWeight(1).onClick(() => this.login())
 
-          Button(this.fanqieEnabled ? '管理' : '去登录')
-            .height(38)
-            .fontSize(14)
-            .fontColor($r('app.color.ui_text_on_accent'))
-            .backgroundColor(this.tint)
-            .borderRadius(10)
-            .onClick((): void => {
-              this.onClose();
-              this.onOpenFanqieLogin();
-            })
-        }
-        .width('100%')
+          if (!this.stacked) { this.loginButton() }
+        }.width('100%')
 
         Text(this.fanqieEnabled
           ? '所有番茄小说共用网页登录状态。切换或退出账号请前往官网。'
@@ -105,21 +111,22 @@ export struct PlatformAccountsSheet {
           .fontColor($r('app.color.ui_text_secondary'))
           .width('100%')
 
+        if (this.stacked) { this.loginButton() }
         if (this.fanqieEnabled) {
-          Button('仅用公开章节')
+          Button('仅用公开章节', { type: ButtonType.Normal })
             .width('100%')
-            .height(42)
-            .fontSize(14)
-            .fontColor($r('app.color.ui_text_primary'))
-            .backgroundColor($r('app.color.ui_surface_button'))
-            .borderRadius(10)
+            .height(48)
+            .fontSize(15).fontWeight(FontWeight.Bold)
+            .fontColor(this.tint)
+            .backgroundColor(InkTheme.soft(this.tintIndex))
+            .borderRadius(14)
             .onClick((): void => this.disableFanqie())
         }
       }
       .width('100%')
       .padding(14)
-      .backgroundColor($r('app.color.ui_surface_subtle'))
-      .borderRadius(16)
+      .backgroundColor($r('app.color.ui_surface'))
+      .border({ width: 0.65, color: $r('app.color.ui_border'), radius: 18 }).borderRadius(18)
 
       Column() {
         this.UpcomingRow('起', '起点中文网')
@@ -129,10 +136,13 @@ export struct PlatformAccountsSheet {
         this.UpcomingRow('···', '其他平台')
       }
       .width('100%')
-      .backgroundColor($r('app.color.ui_surface_subtle'))
-      .borderRadius(16)
+      .backgroundColor($r('app.color.ui_surface'))
+      .border({ width: 0.65, color: $r('app.color.ui_border'), radius: 18 }).borderRadius(18)
     }
     .width('100%')
     .padding({ top: 14, bottom: 18 })
+    .onAreaChange((_: Area, area: Area) => {
+      this.stacked = Number(area.width) < 285 || this.getUIContext().px2vp(this.getUIContext().fp2px(16)) > 20;
+    })
   }
 }

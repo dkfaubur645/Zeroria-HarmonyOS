@@ -1,9 +1,12 @@
+import { InkIcon } from './InkIcon';
+import { InkTheme } from '../data/InkTheme';
 import { LengthMetrics } from '@kit.ArkUI';
 import { OnboardingManager, OnboardingStepInfo } from '../data/OnboardingManager';
 
 @Component
 export struct OnboardingOverlay {
   @Prop @Watch('measureTarget') step: OnboardingStepInfo = OnboardingManager.STEPS[0];
+  @StorageProp('readerTint') private palette: number = 0;
   @Prop tint: ResourceColor = $r('sys.color.brand');
   onNext: () => void = () => {};
   onPrev: () => void = () => {};
@@ -76,7 +79,7 @@ export struct OnboardingOverlay {
       Column()
         .width('100%')
         .height('100%')
-        .backgroundColor('#AA10131C')
+        .backgroundColor('#A610131C')
         .onClick((): void => {})
 
       if (this.hasTargetRect) {
@@ -92,7 +95,8 @@ export struct OnboardingOverlay {
 
       Column({ space: this.panelHeight < 420 ? 6 : 12 }) {
         Row() {
-          Text(this.step.section)
+          InkIcon({symbol:this.step.isWelcome ? [0,6,1,4,0,4][this.step.indexInSection-1] : 34,side:18,tint:this.tint})
+          Text(this.step.section).margin({left:8})
             .fontSize(13)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.tint)
@@ -121,7 +125,7 @@ export struct OnboardingOverlay {
         Scroll(this.textScroller) {
           Column({space:10}) {
         Text(this.step.title)
-          .fontSize(this.step.isWelcome ? 24 : 20)
+          .fontSize(this.step.isWelcome ? 24 : 20).fontFamily('serif')
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.ui_text_primary'))
           .width('100%')
@@ -139,40 +143,38 @@ export struct OnboardingOverlay {
           Text('跳过')
             .fontSize(14)
             .fontColor($r('app.color.ui_text_muted'))
-            .padding({ left: 6, right: 10, top: 10, bottom: 10 })
+            .fontWeight(FontWeight.Bold).textAlign(TextAlign.Center).height(48).layoutWeight(1)
             .onClick((): void => this.onSkip())
-
-          Blank()
 
           if (this.canGoBack()) {
             Button('上一步')
-              .height(40)
+              .height(48).layoutWeight(1)
               .fontSize(14)
               .fontColor($r('app.color.ui_text_primary'))
               .backgroundColor($r('app.color.ui_surface_button'))
-              .borderRadius(12)
+              .borderRadius(14)
               .onClick((): void => this.onPrev())
           }
 
           Button(this.isLastStep() ? '完成' : '下一步')
-            .height(40)
+            .height(48).layoutWeight(1)
             .fontSize(14)
             .fontColor($r('app.color.ui_text_on_accent'))
-            .backgroundColor(this.tint)
-            .borderRadius(12)
+            .backgroundColor(InkTheme.fill(this.palette))
+            .borderRadius(14)
             .onClick((): void => this.onNext())
         }
         .width('100%')
         .margin({ top: 6 })
       }
-      .width('88%')
+      .width('91%')
       .constraintSize({ maxWidth: 420 })
       .padding({ left: 18, right: 18, top: 16, bottom: 14 })
       .backgroundColor($r('app.color.ui_surface'))
-      .borderRadius(22)
+      .borderRadius(24)
       .shadow({ radius: 22, color: '#55000000', offsetY: 8 })
       .margin({top:this.panelHeight > 460 ? 48 : 8,bottom:this.panelHeight > 460 ? 36 : 8})
-      .transition(TransitionEffect.OPACITY.animation({duration:160,curve:Curve.EaseOut}))
+      .transition(TransitionEffect.OPACITY.animation({duration:190,curve:Curve.EaseOut}))
     }
     .width('100%')
     .height('100%')

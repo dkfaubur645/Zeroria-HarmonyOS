@@ -8,14 +8,39 @@ export class ComicDisplay {
     v.mode = stored && [0,1,2].includes(stored.mode) ? stored.mode : fallback === 1 ? 1 : 0;
     v.rotation = stored && [0,1,2].includes(stored.rotation) ? stored.rotation : 0;
     v.keepAwake = stored?.keepAwake === true;
+    v.paper = stored && [0,1,2].includes(stored.paper) ? stored.paper : 0;
+    v.fitMode = stored && [0,1,2,3].includes(stored.fitMode) ? stored.fitMode : 0;
+    v.clock = stored?.clock === true;
+    v.cross = stored?.cross === true;
+    v.hidePage = stored?.hidePage === true;
     v.rtl = stored?.rtl === true;
     v.trim = stored?.trim === true;
     v.quality = stored && [0,1,2].includes(stored.quality) ? stored.quality : 1;
-    v.gap = stored && [0,6,14].includes(stored.gap) ? stored.gap : 6;
+    v.gap = stored && [0,6,10,14].includes(stored.gap) ? stored.gap : 6;
     v.brightness = stored && Number.isFinite(stored.brightness) ? Math.max(20,Math.min(100,stored.brightness)) : 100;
     v.volume = stored?.volume === true;
     v.speed = stored && [0,12,26,42].includes(stored.speed) ? stored.speed : 0;
     return v;
+  }
+
+  static fitScale(mode: number, imageWidth: number, imageHeight: number, frameWidth: number, frameHeight: number): number {
+    if (imageWidth <= 0 || imageHeight <= 0 || frameWidth <= 0 || frameHeight <= 0) return 0;
+    const width = frameWidth / imageWidth;
+    const height = frameHeight / imageHeight;
+    if (mode === 1) return width;
+    if (mode === 2) return height;
+    if (mode === 3) return 1;
+    return width > height * 1.6 ? width : Math.min(width, height);
+  }
+
+  static modeIndex(options: ComicOptions): number {
+    return options.mode === 0 ? (options.rtl ? 1 : 0) : options.mode + 1;
+  }
+
+  static setMode(options: ComicOptions, index: number): void {
+    if (index < 0 || index > 3) return;
+    options.mode = index < 2 ? 0 : index - 1;
+    if (index < 2) options.rtl = index === 1;
   }
 
   static index(page: number, count: number, double: boolean, rtl: boolean): number {

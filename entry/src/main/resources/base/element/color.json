@@ -2,15 +2,15 @@
   "color": [
     {
       "name": "start_window_background",
-      "value": "#FFFFFF"
+      "value": "#F5F5F7"
     },
     {
       "name": "ui_background",
-      "value": "#F7F4F1"
+      "value": "#F5F5F7"
     },
     {
       "name": "ui_page_background",
-      "value": "#F7FAF7"
+      "value": "#F5F5F7"
     },
     {
       "name": "ui_surface",
@@ -18,23 +18,23 @@
     },
     {
       "name": "ui_surface_overlay",
-      "value": "#F8FFFFFF"
+      "value": "#FFFFFF"
     },
     {
       "name": "ui_shelf_card",
-      "value": "#BFFFFFFF"
+      "value": "#FFFFFF"
     },
     {
       "name": "ui_shelf_input",
-      "value": "#EFFFFFFF"
+      "value": "#F5F5F7"
     },
     {
       "name": "ui_surface_subtle",
-      "value": "#F1F3EF"
+      "value": "#ECEDF2"
     },
     {
       "name": "ui_surface_button",
-      "value": "#EDF2EE"
+      "value": "#ECEDF2"
     },
     {
       "name": "ui_surface_success",
@@ -46,39 +46,39 @@
     },
     {
       "name": "ui_text_primary",
-      "value": "#111111"
+      "value": "#202027"
     },
     {
       "name": "ui_text_body",
-      "value": "#333333"
+      "value": "#202027"
     },
     {
       "name": "ui_text_secondary",
-      "value": "#687169"
+      "value": "#64646D"
     },
     {
       "name": "ui_text_muted",
-      "value": "#8A948F"
+      "value": "#64646D"
     },
     {
       "name": "ui_text_accent",
-      "value": "#496354"
+      "value": "#4B5E8E"
     },
     {
       "name": "ui_text_error",
-      "value": "#B74434"
+      "value": "#AB322A"
     },
     {
       "name": "ui_accent",
-      "value": "#486555"
+      "value": "#4B5E8E"
     },
     {
       "name": "ui_browser_accent",
-      "value": "#476A58"
+      "value": "#4B5E8E"
     },
     {
       "name": "ui_brand",
-      "value": "#B95A52"
+      "value": "#4B5E8E"
     },
     {
       "name": "ui_brand_background",
@@ -86,7 +86,7 @@
     },
     {
       "name": "ui_border",
-      "value": "#DDE5DF"
+      "value": "#E9E9EA"
     },
     {
       "name": "ui_text_on_accent",
@@ -94,7 +94,7 @@
     },
     {
       "name": "ui_reader_controls",
-      "value": "#E61E1A19"
+      "value": "#282E40"
     },
     {
       "name": "ui_reader_controls_text",
@@ -107,6 +107,54 @@
     {
       "name": "ui_selection_surface",
       "value": "#F02E2E2E"
+    },
+    {
+      "name": "ink_accent_0",
+      "value": "#4B5E8E"
+    },
+    {
+      "name": "ink_soft_0",
+      "value": "#ECEEF3"
+    },
+    {
+      "name": "ink_accent_1",
+      "value": "#4E5361"
+    },
+    {
+      "name": "ink_soft_1",
+      "value": "#ECECEE"
+    },
+    {
+      "name": "ink_accent_2",
+      "value": "#245FAE"
+    },
+    {
+      "name": "ink_soft_2",
+      "value": "#E8EEF6"
+    },
+    {
+      "name": "ink_accent_3",
+      "value": "#7051AE"
+    },
+    {
+      "name": "ink_soft_3",
+      "value": "#EFECF6"
+    },
+    {
+      "name": "ink_accent_4",
+      "value": "#A03366"
+    },
+    {
+      "name": "ink_soft_4",
+      "value": "#F5E9EE"
+    },
+    {
+      "name": "ink_accent_5",
+      "value": "#994928"
+    },
+    {
+      "name": "ink_soft_5",
+      "value": "#F4EBE8"
     }
   ]
 }

@@ -15,6 +15,8 @@ export struct ComicReader {
   @Prop @Watch('applyWindow') rotation: number = 0;
   @Prop @Watch('applyWindow') keepAwake: boolean = false;
   @Prop gap: number = 6;
+  @Prop fitMode: number = -1;
+  @Prop showPage: boolean = true;
   @Prop lightLevel: number = 100;
   @Prop quality: number = 1;
   @Prop trim: boolean = false;
@@ -207,6 +209,7 @@ export struct ComicReader {
     if (chapter.content.startsWith('image:') || chapter.remoteKey) {
       Stack({ alignContent: Alignment.Center }) {
         ComicPageImage({chapter:chapter,fullHeight:fullHeight,trim:this.trim,quality:this.quality,
+          fitMode:this.readMode === 0 ? this.fitMode : -1,
           backdrop:this.backgroundColorValue,foreground:this.textColorValue,resolver:this.resolver,ready: (): void => { this.alignList(); this.onPageReady(chapter); }})
           .scale({ x: fullHeight ? this.zoomScale : 1, y: fullHeight ? this.zoomScale : 1 })
           .translate({ x: fullHeight ? this.offsetX : 0, y: fullHeight ? this.offsetY : 0 })
@@ -218,7 +221,7 @@ export struct ComicReader {
         GestureGroup(GestureMode.Exclusive,
           TapGesture({ count: 2 }).onAction((): void => {
             if (fullHeight) {
-              this.toggleDoubleTapZoom();
+              this.getUIContext().animateTo({duration:190,curve:Curve.EaseOut}, () => this.toggleDoubleTapZoom());
             }
           }),
           TapGesture({ count: 1 }).onAction((): void => {
@@ -348,14 +351,16 @@ export struct ComicReader {
           .opacity(1-this.lightLevel/100).hitTestBehavior(HitTestMode.None)
       }
 
-      Text(`${this.chapterIndex + 1} / ${Math.max(1, this.chapters.length)}`)
-        .fontSize(12)
-        .fontColor('#FFFFFF')
-        .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-        .backgroundColor('#88000000')
-        .borderRadius(12)
-        .margin({ right: 16, bottom: 20 })
-        .hitTestBehavior(HitTestMode.None)
+      if (this.showPage) {
+        Text(`${this.chapterIndex + 1} / ${Math.max(1, this.chapters.length)}`)
+          .fontSize(12)
+          .fontColor('#FFFFFF')
+          .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+          .backgroundColor('#88000000')
+          .borderRadius(12)
+          .margin({ right: 16, bottom: 20 })
+          .hitTestBehavior(HitTestMode.None)
+      }
     }
     .width('100%')
     .height('100%')

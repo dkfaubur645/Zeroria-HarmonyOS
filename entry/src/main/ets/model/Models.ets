@@ -31,6 +31,11 @@ export class ChapterRecord {
 }
 
 export class ComicOptions {
+  paper: number = 0;
+  fitMode: number = 0;
+  cross: boolean = false;
+  clock: boolean = false;
+  hidePage: boolean = false;
   rotation: number = 0;
   keepAwake: boolean = false;
   mode: number = 0;
@@ -118,13 +123,13 @@ export class NoteRecord {
 
 export class ReaderSettings {
   fontMode: number = 0;
-  paragraphGap: number = 15;
+  paragraphGap: number = 0;
   textSize: number = 19;
-  lineHeight: number = 1.65;
+  lineHeight: number = 1.55;
   themeMode: number = 0;
   firstLineIndent: number = 2;
   pageMargin: number = 22;
-  readMode: number = 1;
+  readMode: number = 0;
 }
 
 export class DailyReadingRecord {

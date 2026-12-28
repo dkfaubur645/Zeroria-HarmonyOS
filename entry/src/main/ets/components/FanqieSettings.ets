@@ -1,9 +1,11 @@
+import { InkTheme } from '../data/InkTheme'
 import { common } from '@kit.AbilityKit'
 import { Fanqie, FanqieConfig } from '../data/Fanqie'
 import { OnlineBookService, OnlineDownloadCancelToken } from '../data/OnlineBookService'
 
 @Component
 export struct FanqieSettings {
+  @StorageLink('readerTint') private tintIndex: number = 0
   @Prop tint: ResourceColor = $r('sys.color.brand')
   @State private address: string = ''
   @State private secret: string = ''
@@ -51,15 +53,17 @@ export struct FanqieSettings {
 
   build() {
     Column({space:14}) {
-      Text('在「发现」粘贴 fanqienovel.com/page/… 即可预览公开目录。下载需自行提供有权使用的兼容正文服务。')
+      Text('在「发现」粘贴 fanqienovel.com/page/… 即可预览公开目录。可选填自建服务，请仅下载已获授权的内容。')
         .fontSize(14).lineHeight(22).fontColor($r('app.color.ui_text_secondary'))
       TextInput({text:this.address, placeholder:'HTTPS 服务根地址'})
         .fontColor($r('app.color.ui_text_primary')).placeholderColor($r('app.color.ui_text_muted'))
-        .caretColor(this.accent()).backgroundColor($r('app.color.ui_surface_subtle')).enabled(!this.busy)
+        .caretColor(this.accent()).backgroundColor($r('app.color.ui_surface')).enabled(!this.busy)
+        .height(48).fontSize(15).borderRadius(14).border({ width: 0.65, radius: 14, color: $r('app.color.ui_border') })
         .onChange((v:string)=>{this.address=v;this.secret='';this.message=''})
       TextInput({text:this.secret, placeholder:'Bearer 令牌（可选）'}).type(InputType.Password).enableAutoFill(false)
         .fontColor($r('app.color.ui_text_primary')).placeholderColor($r('app.color.ui_text_muted'))
-        .caretColor(this.accent()).backgroundColor($r('app.color.ui_surface_subtle')).enabled(!this.busy)
+        .caretColor(this.accent()).backgroundColor($r('app.color.ui_surface')).enabled(!this.busy)
+        .height(48).fontSize(15).borderRadius(14).border({ width: 0.65, radius: 14, color: $r('app.color.ui_border') })
         .onChange((v:string)=>{this.secret=v;this.message=''})
       Row(){
         Text('使用此服务搜书').fontSize(16).fontColor($r('app.color.ui_text_primary')).layoutWeight(1)
@@ -72,9 +76,11 @@ export struct FanqieSettings {
         Text(this.message).fontSize(14).fontColor($r('app.color.ui_text_primary')).width('100%')
       }
       Row({space:12}){
-        Button('测试连接').layoutWeight(1).fontColor(this.tint).backgroundColor($r('app.color.ui_surface_button'))
+        Button('测试连接', { type: ButtonType.Normal }).height(48).fontSize(15).borderRadius(14)
+          .fontWeight(FontWeight.Bold).layoutWeight(1).fontColor(this.tint).backgroundColor(InkTheme.soft(this.tintIndex))
           .onClick(()=>this.apply(true))
-        Button('保存').layoutWeight(1).backgroundColor(this.tint).onClick(()=>this.apply(false))
+        Button('保存', { type: ButtonType.Normal }).height(48).fontSize(15).borderRadius(14)
+          .fontWeight(FontWeight.Bold).layoutWeight(1).fontColor(Color.White).backgroundColor(InkTheme.fill(this.tintIndex)).onClick(()=>this.apply(false))
       }.width('100%').enabled(!this.busy)
       Text('清除本机配置').fontColor($r('app.color.ui_text_error')).padding(8).enabled(!this.busy)
         .onClick(()=>{

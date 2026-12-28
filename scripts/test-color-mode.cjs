@@ -8,10 +8,12 @@ const colors = (mode) => Object.fromEntries(JSON.parse(read(
   `entry/src/main/resources/${mode}/element/color.json`)).color.map(({ name, value }) => [name, value]));
 const light = colors('base');
 const dark = colors('dark');
-const pages = ['Index', 'OnlineSearch', 'Browser', 'OnlineReader'].map((name) => ({
+const pages = ['Index', 'OnlineSearch', 'Browser', 'OnlineReader', 'CloudShelf', 'ComicHub'].map((name) => ({
   name, source: read(`entry/src/main/ets/pages/${name}.ets`)
 }));
-pages.push({name:'FanqieSettings', source:read('entry/src/main/ets/components/FanqieSettings.ets')});
+for (const name of ['FanqieSettings', 'ComicSites', 'SourceManager']) {
+  pages.push({name, source:read('entry/src/main/ets/components/' + name + '.ets')});
+}
 let checks = 0;
 const test = (name, callback) => { callback(); checks++; console.log(`PASS ${name}`); };
 const luminance = (hex) => {
@@ -40,11 +42,11 @@ test('every UI color has matching light and dark resources', () => {
   }
 });
 
-test('system dark mode uses black backgrounds and no light shelf wallpaper', () => {
-  assert.equal(dark.ui_background, '#000000');
-  assert.equal(dark.ui_page_background, '#000000');
-  assert.equal(dark.start_window_background, '#000000');
-  assert.match(pages[0].source, /\.opacity\(this\.systemDarkMode \? 0 : this\.backgroundOpacity \* 0\.16\)/);
+test('system dark mode uses the Android ink page color from launch and no light shelf wallpaper', () => {
+  assert.equal(dark.ui_background, '#121317');
+  assert.equal(dark.ui_page_background, dark.ui_background);
+  assert.equal(dark.start_window_background, dark.ui_background);
+  assert.match(pages[0].source, /\.opacity\(this\.systemDarkMode \? 0 : Math.max\(0,this\.backgroundOpacity - 0\.32\) \* 0\.3\)/);
   for (const { name, source } of pages) {
     assert.doesNotMatch(source, /\.backgroundColor\('#(?:FFFFFF|F7FAF7|F7F4F1|F1F3EF)'\)/, name);
   }
@@ -57,7 +59,7 @@ test('all input fields explicitly theme text, placeholder, caret and background'
       inputs++;
       assert.match(match[0], /\.fontColor\(\$r\('app\.color\.ui_text_primary'\)\)/, name);
       assert.match(match[0], /\.placeholderColor\(\$r\('app\.color\.ui_text_muted'\)\)/, name);
-      assert.match(match[0], /\.caretColor\((?:\$r\('app\.color\.ui_text_accent'\)|this\.accent\(\))\)/, name);
+      assert.match(match[0], /\.caretColor\((?:\$r\('app\.color\.ui_text_accent'\)|this\.accent\(\)|InkTheme\.accent\(this\.tint\))\)/, name);
     }
   }
   assert.equal(inputs, pages.reduce((n,p) => n+(p.source.match(/\bText(?:Input|Area)\(/g)||[]).length,0));

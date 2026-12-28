@@ -8,6 +8,11 @@ export type ComicResolver = (chapter: ChapterRecord, retry: boolean) => Promise<
 export struct ComicPageImage {
   @Prop @Watch('reload') chapter: ChapterRecord = new ChapterRecord();
   @Prop fullHeight: boolean = true;
+  @Prop fitMode: number = -1;
+  @State private frameWidth: number = 0;
+  @State private frameHeight: number = 0;
+  @State private decodedWidth: number = 0;
+  @State private decodedHeight: number = 0;
   @Prop @Watch('reload') trim: boolean = false;
   @Prop @Watch('reload') quality: number = 1;
   ready: () => void = () => {};
@@ -29,6 +34,8 @@ export struct ComicPageImage {
     this.uri = '';
     this.reason = '';
     this.scaleValue = 1;
+    this.decodedWidth = 0;
+    this.decodedHeight = 0;
     this.attempt++;
     try {
       const p = this.chapter;
@@ -59,6 +66,31 @@ export struct ComicPageImage {
     return Math.min(target,this.chapter.imageWidth || target);
   }
 
+  private scaleFactor(): number {
+    if (!this.fullHeight || this.fitMode < 0) return 0;
+    return ComicDisplay.fitScale(this.fitMode,this.decodedWidth,this.decodedHeight,this.frameWidth,this.frameHeight);
+  }
+
+  @Builder
+  private imageBody() {
+    Image(this.uri)
+      .id('comic-page-' + this.attempt)
+      .width(this.scaleFactor() ? this.decodedWidth * this.scaleFactor() : '100%')
+      .height(this.scaleFactor() ? this.decodedHeight * this.scaleFactor() : this.fullHeight ? '100%' : undefined)
+      .objectFit(ImageFit.Contain)
+      .sourceSize(this.imageHeight() ? {width:this.imageWidth(),height:this.imageHeight()} : undefined)
+      .interpolation(this.quality === 2 ? ImageInterpolation.High : ImageInterpolation.Medium)
+      .autoResize(true).scale({x:this.scaleValue,y:this.scaleValue})
+      .onComplete((event) => {
+        if (event && this.fitMode >= 0 && this.fullHeight && !this.decodedWidth && event.width > 0 && event.height > 0) {
+          this.decodedWidth = this.getUIContext().px2vp(this.chapter.imageWidth || event.width);
+          this.decodedHeight = this.getUIContext().px2vp(this.chapter.imageHeight || event.height);
+        }
+        this.ready();
+      })
+      .onError(() => { this.reason = '无法解码本页，请重试或检查原文件'; })
+  }
+
   build() {
     Stack({alignContent:Alignment.Center}) {
       if (this.reason) {
@@ -68,15 +100,20 @@ export struct ComicPageImage {
         }.padding(20).width('100%').constraintSize({minHeight:150}).justifyContent(FlexAlign.Center)
       } else if (!this.uri) {
         LoadingProgress().width(26).height(26).color(this.foreground).margin(60)
+      } else if (this.fullHeight && this.fitMode >= 0) {
+        Scroll() {
+          this.imageBody()
+        }.width('100%').height('100%').scrollBar(BarState.Off)
+          .scrollable(this.decodedHeight * this.scaleFactor() > this.frameHeight + 1 ?
+            (this.decodedWidth * this.scaleFactor() > this.frameWidth + 1 ? ScrollDirection.FREE : ScrollDirection.Vertical) :
+            this.decodedWidth * this.scaleFactor() > this.frameWidth + 1 ? ScrollDirection.Horizontal : ScrollDirection.None)
+          .edgeEffect(EdgeEffect.None)
+          .onAreaChange((_,area):void => {
+            this.frameWidth = Number(area.width);
+            this.frameHeight = Number(area.height);
+          })
       } else {
-        Image(this.uri)
-          .id('comic-page-' + this.attempt).width('100%').height(this.fullHeight ? '100%' : undefined)
-          .objectFit(ImageFit.Contain)
-          .sourceSize(this.imageHeight() ? {width:this.imageWidth(),height:this.imageHeight()} : undefined)
-          .interpolation(this.quality === 2 ? ImageInterpolation.High : ImageInterpolation.Medium)
-          .autoResize(true).scale({x:this.scaleValue,y:this.scaleValue})
-          .onComplete(() => this.ready())
-          .onError(() => { this.reason = '无法解码本页，请重试或检查原文件'; })
+        this.imageBody()
       }
     }.width('100%').height(this.fullHeight ? '100%' : undefined)
       .aspectRatio(!this.fullHeight && this.chapter.imageWidth && this.chapter.imageHeight ?

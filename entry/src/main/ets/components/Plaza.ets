@@ -1,3 +1,6 @@
+import { InkTheme } from '../data/InkTheme'
+import { InkIcon } from './InkIcon'
+import { discoverySheet } from './NovelDownloads'
 import { webview } from '@kit.ArkWeb'
 import { BookRecord } from '../model/Models'
 import { util } from '@kit.ArkTS'
@@ -55,7 +58,84 @@ export struct Jacket {
 }
 
 @Component
+struct RankedTitle {
+  @Prop book: RankBook = new RankBook();
+  @StorageLink('readerTint') private tint: number = 0;
+  picked: () => void = () => {};
+
+  build() {
+    Button({ type: ButtonType.Normal }) {
+      Row() {
+        Text(String(this.book.rank).padStart(2, '0')).fontSize(15).fontWeight(FontWeight.Bold)
+          .fontColor(this.book.rank <= 3 ? InkTheme.accent(this.tint) : $r('app.color.ui_text_muted'))
+          .backgroundColor(this.book.rank <= 3 ? InkTheme.soft(this.tint) : Color.Transparent).borderRadius(11)
+          .constraintSize({ minWidth: 34, minHeight: 34 }).textAlign(TextAlign.Center)
+          .padding({ left: 3, right: 3, top: 4, bottom: 4 }).margin({ right: 8 })
+        Column() {
+          Jacket({ bid: this.book.id, title: this.book.title, remote: this.book.cover || '' })
+        }.width(52).height(73)
+        Column() {
+          Text(this.book.title).fontWeight(FontWeight.Bold).fontSize(16).maxLines(2)
+            .fontColor($r('app.color.ui_text_primary')).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text([this.book.author, this.book.category].filter((v: string) => !!v).join(' · '))
+            .fontSize(13).fontColor($r('app.color.ui_text_muted')).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 4, bottom: 3 })
+          if (this.book.votes || this.book.words) {
+            Text(this.book.votes || this.book.words).fontSize(13).fontWeight(FontWeight.Bold)
+              .fontColor(InkTheme.accent(this.tint))
+          }
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1).margin({ left: 12 })
+      }.width('100%').padding({ top: 12, bottom: 12, left: 8, right: 12 })
+    }.width('100%').backgroundColor($r('app.color.ui_surface')).padding(0)
+      .border({ color: $r('app.color.ui_border'), width: 0.65, radius: 18 }).borderRadius(18)
+      .margin({ bottom: 9 }).onClick(() => this.picked())
+  }
+}
+
+@Component
+struct FeaturedTitles {
+  @Prop books: RankBook[] = [];
+  @Prop rotation: number = 0;
+  selectBook: (book: RankBook) => void = () => {};
+
+  private shown(): RankBook[] {
+    const result: RankBook[] = [];
+    for (let i = 0; i < Math.min(3, this.books.length); i++) {
+      result.push(this.books[(this.rotation + i) % this.books.length]);
+    }
+    return result;
+  }
+
+  build() {
+    Row({ space: 12 }) {
+      ForEach(this.shown(), (book: RankBook) => {
+        Column() {
+          Column() { Jacket({ bid: book.id, title: book.title, remote: book.cover || '' }) }
+            .width('100%').aspectRatio(0.725).constraintSize({ maxHeight: 226 })
+          Text(book.title).fontSize(14).fontWeight(FontWeight.Bold).maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.ui_text_primary'))
+            .width('100%').constraintSize({ minHeight: 40 }).margin({ top: 9, bottom: 3 })
+          Text(book.author).fontSize(12).fontColor($r('app.color.ui_text_muted')).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+        }.layoutWeight(1).onClick(() => this.selectBook(book))
+          .transition(TransitionEffect.opacity(0.35).combine(TransitionEffect.translate({ y: 8 }))
+            .animation({ duration: 190, curve: Curve.EaseOut }))
+      }, (book: RankBook): string => book.id + '/' + book.cover)
+    }.width('100%').alignItems(VerticalAlign.Top).padding({ top: 8, bottom: 18 })
+  }
+}
+
+@Component
 export struct Plaza {
+  @StorageLink('readerTint') private tint: number = 0
+  @State private rotation: number = 0
+  @State private allPicks: boolean = false
+  @State private filtering: boolean = false
+  @State private byCategory: boolean = false
+  @State private pickerOptions: Option[] = []
+  @State private viewportHeight: number = 720
+  @State private compact: boolean = false
+
   onSearch: (title:string)=>void = ()=>{}
   @Link @Watch('levelChanged') level: number
   @Prop accent: ResourceColor = $r('sys.color.brand')
@@ -69,6 +149,7 @@ export struct Plaza {
   @State private showing: boolean = false
   @State private message: string = ''
   @State private busy: boolean = false
+  @State private picksFailed: boolean = false
   @State private category: string = ''
   @State private period: string = ''
   @State private render: boolean = false
@@ -136,6 +217,8 @@ export struct Plaza {
     this.db?.flush()
     this.homeMonthly = new Ranking()
     this.picks = []
+    this.rotation = 0
+    this.picksFailed = false
     this.page = new Ranking()
     if (this.level === 0) this.load()
   }
@@ -288,6 +371,7 @@ export struct Plaza {
         fresh = await this.fetch(picksUrl,token,false)
         if (token!==this.serial) return
       }
+      this.picksFailed = !fresh.books.length;
       if (fresh.books.length) this.picks = fresh.books
     }
     const incoming = await this.fetch(url,token,desktop,more)
@@ -310,74 +394,259 @@ export struct Plaza {
     this.busy=false
   }
 
+  private showBook(book: RankBook): void {
+    this.featured = book;
+    this.showing = true;
+  }
+
+  private navigateToSearch(value: string): void {
+    this.showing = false;
+    this.allPicks = false;
+    this.onSearch(value);
+  }
+
+  private stamp(): string {
+    const date = new Date(this.page.time);
+    const channel = this.female ? '女频' : '男频';
+    const label = this.level === 0 ? '当月 · ' + channel + '全站' : channel;
+    if (!this.page.time) return label;
+    return label + (this.level === 0 ? '   /   ' : '   ·   ') + (date.getMonth() + 1) + '月' + date.getDate() +
+      '日 ' + String(date.getHours()).padStart(2,'0') + ':' + String(date.getMinutes()).padStart(2,'0') + ' 更新';
+  }
+
   @Builder
-  private tile(b: RankBook, compact: boolean) {
+  private grip() {
+    Row().width(36).height(4).borderRadius(2).opacity(0.45)
+      .backgroundColor($r('app.color.ui_text_muted')).margin({ top: 10, bottom: 4 })
+  }
+
+  @Styles
+  private sheet() {
+    .width('100%').constraintSize({ maxWidth: 560 }).borderRadius(26).clip(true)
+    .backgroundColor($r('app.color.ui_background'))
+  }
+
+  @Builder
+  private details() {
     Column() {
-      Row() {
-        if (!compact) {
-          Text(String(b.rank).padStart(2,'0')).width(36).fontSize(18).fontWeight(FontWeight.Bold)
-            .fontColor(b.rank<=3?'#CE6742':$r('app.color.ui_text_muted'))
-        }
-        Column(){ Jacket({bid:b.id,title:b.title}) }.width(compact?76:54).height(compact?106:76)
-        if (!compact) {
-          Column({space:5}) {
-            Text(b.title).fontSize(17).fontWeight(FontWeight.Bold).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
-              .fontColor($r('app.color.ui_text_primary'))
-            Text(b.author+' · '+b.category).fontSize(13).fontColor($r('app.color.ui_text_secondary')).maxLines(1)
-            Text(b.votes || b.words).fontSize(13).fontColor(this.accent).maxLines(1)
-          }.alignItems(HorizontalAlign.Start).layoutWeight(1).margin({left:14})
-        }
-      }.width('100%')
-      if (compact) {
-        Text(b.title).fontWeight(FontWeight.Medium).fontSize(13).maxLines(2).margin({top:7})
-          .fontColor($r('app.color.ui_text_primary')).width('100%')
-      }
-    }.width(compact?86:'100%').padding({top:10,bottom:10})
-      .onClick(()=>{this.featured=b;this.showing=true})
+      Column() {
+        this.grip()
+        Scroll() {
+          Column() {
+            Row({ space: 16 }) {
+              Column() {
+                Jacket({ bid: this.featured.id, title: this.featured.title, remote: this.featured.cover || '' })
+              }.width(95).height(133)
+              Column() {
+                Text(this.featured.title).fontSize(21).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary'))
+                Text(this.featured.author).fontSize(15).fontColor($r('app.color.ui_text_primary'))
+                  .margin({ top: 8, bottom: 6 })
+                Text([this.featured.category,this.featured.words].filter((v: string) => !!v).join(' · '))
+                  .fontSize(13).fontColor($r('app.color.ui_text_muted'))
+                Text(this.featured.votes).fontSize(14).fontColor(this.accent).fontWeight(FontWeight.Bold)
+              }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+            }.width('100%').margin({ bottom: 22 })
+            Row({ space: 8 }) {
+              if (this.fanqie) {
+                Button('查看目录与下载', { type: ButtonType.Normal }).layoutWeight(1).height(48).borderRadius(14)
+                  .fontSize(15).fontWeight(FontWeight.Bold).backgroundColor(InkTheme.fill(this.tint))
+                  .fontColor(Color.White).padding(4).onClick(() => this.navigateToSearch(FQ_SITE + '/page/' + this.featured.id))
+              }
+              Button('在线搜这本书', { type: ButtonType.Normal }).layoutWeight(1).height(48).borderRadius(14)
+                .fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.fanqie ? this.accent : Color.White)
+                .backgroundColor(this.fanqie ? InkTheme.soft(this.tint) : InkTheme.fill(this.tint))
+                .padding(4).onClick(() => this.navigateToSearch(this.featured.title))
+            }.width('100%')
+            Row({ space: 5 }) {
+              Text(this.fanqie ? '到番茄查看作品' : '到起点查看作品').fontSize(14).fontWeight(FontWeight.Bold)
+                .fontColor(this.accent)
+              InkIcon({ symbol: 15, side: 16, tint: this.accent })
+            }.width('100%').height(48).justifyContent(FlexAlign.Center).margin({ bottom: 8 }).onClick(() => {
+              this.open(this.fanqie ? FQ_SITE + '/page/' + this.featured.id : 'https://m.' + this.host() + '/book/' + this.featured.id + '/');
+            })
+            Text('作品简介').fontSize(20).fontWeight(FontWeight.Bold).width('100%').fontColor($r('app.color.ui_text_primary'))
+            Text(this.featured.intro || '暂无简介').fontSize(16).lineHeight(27).width('100%')
+              .fontColor($r('app.color.ui_text_primary')).margin({ top: 8 })
+          }.width('100%').padding({ left: 20, top: 22, right: 20, bottom: 28 })
+        }.width('100%').constraintSize({ maxHeight: this.viewportHeight * 0.8 })
+      }.sheet()
+    }.width('100%').padding({ left: 10, right: 10, bottom: 34 })
   }
+
   @Builder
-  private details(){
-    Column({space:16}){
-      Column(){ Jacket({bid:this.featured.id,title:this.featured.title,remote:this.featured.cover || ''}) }.width(86).height(120)
-      Text(this.featured.title).fontSize(22).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary'))
-      Text(this.featured.author+' · '+this.featured.category).fontColor($r('app.color.ui_text_secondary'))
-      if (this.fanqie) {
-        Button('查看目录与下载').width('100%').height(48).backgroundColor(this.accent).onClick(()=>{
-          this.showing=false
-          this.onSearch(FQ_SITE+'/page/'+this.featured.id)
-        })
-        Button('在线搜这本书').width('100%').height(44)
-          .fontColor($r('app.color.ui_text_primary'))
-          .backgroundColor($r('app.color.ui_surface_button')).onClick(()=>{
-          this.showing=false
-          this.onSearch(this.featured.title)
-        })
-      } else {
-        Button('在线搜这本书').width('100%').height(48).backgroundColor(this.accent).onClick(()=>{
-          this.showing=false
-          this.onSearch(this.featured.title)
-        })
+  private popularList() {
+    Column() {
+      Column() {
+        this.grip()
+        Scroll() {
+          Column() {
+            Text('人气新书').fontSize(22).fontFamily('serif').fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.ui_text_primary')).width('100%').margin({ bottom: 14 })
+            ForEach(this.picks, (book: RankBook) => {
+              RankedTitle({ book: book, picked: () => this.showBook(book) })
+            }, (book: RankBook): string => book.id)
+          }.width('100%').padding({ top: 16, left: 18, right: 18, bottom: 24 })
+        }.width('100%').constraintSize({ maxHeight: this.viewportHeight * 0.8 })
+      }.sheet()
+    }.width('100%').padding({ left: 10, right: 10, bottom: 34 })
+  }
+
+  @Builder
+  private selectionSheet() {
+    Column() {
+      Column() {
+        this.grip()
+        Scroll() {
+          Column() {
+            Text(this.byCategory ? '榜单分类' : '榜单周期').fontSize(21).fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.ui_text_primary')).width('100%').margin({ bottom: 12 })
+            ForEach(this.pickerOptions, (item: Option) => {
+              Row() {
+                Text(item.name).layoutWeight(1).fontSize(14).fontWeight(FontWeight.Bold)
+                  .fontColor((this.byCategory ? this.category : this.period) === item.value ?
+                    this.accent : $r('app.color.ui_text_muted'))
+                if ((this.byCategory ? this.category : this.period) === item.value) {
+                  InkIcon({ symbol: 23, side: 18, tint: this.accent })
+                }
+              }.width('100%').constraintSize({ minHeight: 48 }).borderRadius(14)
+                .padding({ left: 14, top: 10, right: 14, bottom: 10 })
+                .backgroundColor((this.byCategory ? this.category : this.period) === item.value ?
+                  InkTheme.soft(this.tint) : Color.Transparent)
+                .onClick(() => {
+                  this.filtering = false;
+                  if ((this.byCategory ? this.category : this.period) === item.value) return;
+                  if (this.byCategory) this.category = item.value;
+                  else this.period = item.value;
+                  this.load();
+                })
+            }, (item: Option): string => item.value)
+          }.width('100%').padding({ top: 12, left: 16, right: 16, bottom: 22 })
+        }.width('100%').constraintSize({ maxHeight: this.viewportHeight * 0.8 })
+      }.sheet()
+    }.width('100%').padding({ left: 10, right: 10, bottom: 34 })
+  }
+
+  private filterOptions(category: boolean): Option[] {
+    const initial = new Option();
+    initial.name = category ? '全部分类' : this.board.slug === 'yuepiao' ? '当月' : this.page.periods[0]?.name ?? '全部周期';
+    const items = category ? this.page.categories : this.board.slug === 'yuepiao' ? this.months() : this.page.periods.slice(1);
+    return [initial].concat(items.filter((item: Option): boolean => /^[0-9]{1,6}$/.test(item.value)));
+  }
+
+  private filterLabel(category: boolean): string {
+    const opts = this.filterOptions(category);
+    const id = category ? this.category : this.period;
+    return opts.find((option: Option): boolean => option.value === id)?.name ?? opts[0].name;
+  }
+
+  @Builder
+  private filter(category: boolean) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 5 }) {
+        Text(this.filterLabel(category)).fontSize(14).fontColor(this.accent).fontWeight(FontWeight.Bold)
+        InkIcon({ symbol: 14, side: 16, tint: this.accent })
       }
-      Text(this.fanqie?'到番茄查看作品 ↗':'到起点查看作品 ↗').fontColor(this.accent).onClick(()=>{
-        this.showing=false
-        this.open(this.fanqie ? FQ_SITE+'/page/'+this.featured.id : 'https://m.'+this.host()+'/book/'+this.featured.id+'/')
+    }.height(48).backgroundColor($r('app.color.ui_surface')).borderRadius(14)
+      .onClick(() => {
+        this.byCategory = category;
+        this.pickerOptions = this.filterOptions(category);
+        this.filtering = true;
       })
-      Scroll(){ Text(this.featured.intro).lineHeight(26).fontColor($r('app.color.ui_text_secondary')) }.layoutWeight(1)
-    }.width('100%').height('100%').padding(24)
   }
+
   @Builder
-  private filter(options:Option[],isCategory:boolean,label:string){
-    Scroll() {
-      Row({space:14}){
-        Text(label).fontColor((isCategory?this.category:this.period)===''?this.accent:$r('app.color.ui_text_secondary'))
-          .onClick(()=>{ if(isCategory)this.category='';else this.period=''; this.load() })
-        ForEach(options,(item:Option)=>{
-          Text(item.name).fontColor((isCategory?this.category:this.period)===item.value?this.accent:$r('app.color.ui_text_secondary'))
-            .onClick(()=>{ if(isCategory)this.category=item.value;else this.period=item.value; this.load() })
-        },(item:Option)=>item.value)
-      }
-    }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).height(42).width('100%').align(Alignment.Start)
+  private channelPicker() {
+    Row() {
+      ForEach(['男频', '女频'], (name: string, i: number) => {
+        Button(name, { type: ButtonType.Normal }).height(48).constraintSize({ minWidth: 64 })
+          .layoutWeight(this.level === 1 ? 1 : 0).fontSize(this.level === 1 ? 15 : 14)
+          .padding({ left: 10, right: 10 }).fontWeight(FontWeight.Bold).borderRadius(14)
+          .fontColor(this.female === (i === 1) ? this.accent : $r('app.color.ui_text_muted'))
+          .backgroundColor(this.female === (i === 1) ? InkTheme.soft(this.tint) : Color.Transparent)
+          .accessibilitySelected(this.female === (i === 1))
+          .animation({ duration: 190, curve: Curve.EaseOut }).onClick(() => this.channel(i === 1))
+      })
+    }.padding(4).backgroundColor($r('app.color.ui_surface')).borderRadius(18)
+      .border({ color: $r('app.color.ui_border'), width: 0.65, radius: 18 })
   }
+
+  @Builder
+  private topBar() {
+    if (this.level === 0) {
+      Row() {
+        Text('广场').fontSize(28).fontFamily('serif').fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.ui_text_primary')).layoutWeight(1)
+        this.channelPicker()
+      }.width('100%').padding({ left: 2, top: 26, bottom: 10 })
+      Row() {
+        ForEach(['起点中文网','番茄小说'], (site: string, index: number) => {
+          Button(site, { type: ButtonType.Normal }).fontSize(15).fontWeight(FontWeight.Bold)
+            .fontColor(this.fanqie === (index === 1) ? this.accent : $r('app.color.ui_text_muted'))
+            .backgroundColor(this.fanqie === (index === 1) ? InkTheme.soft(this.tint) : Color.Transparent)
+            .accessibilitySelected(this.fanqie === (index === 1)).borderRadius(14).height(48).layoutWeight(1)
+            .animation({ duration: 190, curve: Curve.EaseOut }).onClick(() => this.switchSite(index === 1))
+        })
+      }.width('100%').padding(4).backgroundColor($r('app.color.ui_surface')).borderRadius(18)
+        .border({ color: $r('app.color.ui_border'), width: 0.65, radius: 18 }).margin({ bottom: 6 })
+    } else {
+      Row({ space: 12 }) {
+        Button({ type: ButtonType.Normal }) {
+          InkIcon({ symbol: 10, side: 22, tint: $r('app.color.ui_text_primary') })
+        }.width(48).height(48).padding(0).borderRadius(14).backgroundColor($r('app.color.ui_surface'))
+          .accessibilityText('返回').onClick(() => { this.level--; })
+        Text(this.level === 1 ? '全部榜单' : this.board.name).fontSize(22).fontFamily('serif')
+          .fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary')).layoutWeight(1)
+        if (this.level === 2) {
+          Text('原榜 ↗').fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.accent)
+            .height(48).onClick(() => this.open(this.original()))
+        }
+      }.width('100%').padding({ top: 24, bottom: 10 })
+    }
+  }
+
+  @Builder
+  private qidianPicks() {
+    Row() {
+      Text('人气新书  ›').fontSize(20).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary'))
+        .layoutWeight(1).height(48).onClick(() => { if (this.picks.length) this.allPicks = true; })
+        .bindSheet($$this.allPicks, this.popularList(), discoverySheet(SheetSize.FIT_CONTENT))
+      if (this.picks.length > 3) {
+        Text('换一批').fontSize(14).fontColor(this.accent).fontWeight(FontWeight.Bold).height(48)
+          .onClick(() => {
+            this.getUIContext().animateTo({ duration: 190, curve: Curve.EaseOut }, () => {
+              this.rotation = (this.rotation + 3) % this.picks.length;
+            });
+          })
+      }
+    }.width('100%')
+    if (this.picks.length) {
+      FeaturedTitles({ books: this.picks, rotation: this.rotation, selectBook: (b: RankBook) => this.showBook(b) })
+    } else if (!this.picksFailed) {
+      Text('正在挑选人气新书…').width('100%').height(130).fontSize(14)
+        .fontColor($r('app.color.ui_text_muted')).textAlign(TextAlign.Center)
+    } else {
+      Row() {
+        Text('起点暂未返回榜单').fontSize(14).fontColor($r('app.color.ui_text_muted')).layoutWeight(1)
+        Text('重试').fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.accent)
+          .height(48).onClick(() => this.load(false, true))
+      }.width('100%')
+    }
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 10 }) {
+        InkIcon({ symbol: 3, side: 19, tint: this.accent })
+        Text('全部榜单').fontWeight(FontWeight.Bold).fontSize(16).fontColor(this.accent).layoutWeight(1)
+        if (!this.compact) { Text('畅销 · 推荐 · 新书').fontSize(13).fontColor(this.accent) }
+        InkIcon({ symbol: 20, side: 16, tint: this.accent })
+      }.width('100%').padding({ left: 16, right: 16, top: 14, bottom: 14 })
+    }.width('100%').backgroundColor(InkTheme.soft(this.tint)).borderRadius(16)
+      .constraintSize({ minHeight: 52 }).padding(0).margin({ bottom: 16 }).onClick(() => { this.level = 1; })
+    Row() {
+      Text('月票总榜').fontSize(20).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary')).layoutWeight(1)
+      Text('起点原榜 ↗').fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.accent)
+        .height(48).padding({ left: 8, right: 6 }).onClick(() => this.open(this.original()))
+    }.width('100%')
+  }
+
   build(){
     Stack(){
       if(this.render){
@@ -399,100 +668,71 @@ export struct Plaza {
           .onPageEnd((event)=>{if(event?.url==='about:blank') this.beginBoard()})
       }
       Column(){
-        Row({space:10}){
-          if(this.level>0){
-            Button('‹').width(42).height(42).fontSize(25).backgroundColor($r('app.color.ui_surface_button')).fontColor(this.accent)
-              .onClick(()=>this.level--)
-          }
-          Text(this.level===0?'广场':this.level===1?'全部榜单':this.board.name).fontSize(this.level===0?31:23)
-            .fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary')).layoutWeight(1)
-          if(this.level!==2){
-            Row(){
-              ForEach(['男频','女频'],(name:string,i:number)=>{
-                Text(name).height(32).width(60).textAlign(TextAlign.Center).fontSize(14)
-                  .fontColor($r('app.color.ui_text_primary')).borderRadius(17)
-                  .backgroundColor(this.female===(i===1)?$r('app.color.ui_surface'):Color.Transparent)
-                  .onClick(()=>this.channel(i===1))
-              })
-            }.padding(3).backgroundColor($r('app.color.ui_surface_button')).borderRadius(21)
-          }else{ Text('刷新').fontColor(this.accent).onClick(()=>this.load(false,true)) }
-        }.width('100%').height(68)
-        if (this.level===0) {
-          Row({space:8}) {
-            ForEach(['起点中文网','番茄小说'],(site:string,index:number)=>{
-              Text(site).fontSize(15).fontWeight(FontWeight.Medium).textAlign(TextAlign.Center)
-                .fontColor(this.fanqie===(index===1)?this.accent:$r('app.color.ui_text_secondary'))
-                .backgroundColor(this.fanqie===(index===1)?$r('app.color.ui_surface') : Color.Transparent)
-                .borderRadius(18).height(36).layoutWeight(1)
-                .onClick(()=>this.switchSite(index===1))
-            })
-          }.width('100%').padding(4).backgroundColor($r('app.color.ui_surface_button')).borderRadius(22).margin({bottom:14})
-        }
+        this.topBar()
         Scroll(this.scroller){
           Column(){
             if (this.fanqie) {
               if (this.render) {
-                FanqiePanel({female:this.female,accent:this.accent,
+                FanqiePanel({female:this.female,accent:this.accent,compact:this.compact,viewportHeight:this.viewportHeight,
                   selectBook:(book:RankBook)=>{this.featured=book;this.showing=true},
                   openRank:(url:string)=>this.open(url)})
               }
             } else if (this.level===1) {
+              this.channelPicker()
               ForEach(['热门作品','新书排行'],(group:string)=>{
-                Text(group).width('100%').fontSize(20).fontWeight(FontWeight.Bold).margin({top:18,bottom:12}).fontColor($r('app.color.ui_text_primary'))
+                Text(group).width('100%').fontSize(21).fontWeight(FontWeight.Bold).margin({top:22,bottom:12}).fontColor($r('app.color.ui_text_primary'))
                 Flex({wrap:FlexWrap.Wrap,justifyContent:FlexAlign.SpaceBetween}){
                   ForEach((this.female?this.catalog.female:this.catalog.male).filter((b:Board)=>b.group===group),(b:Board)=>{
                     Row(){
-                      Text(b.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.ui_text_primary')).layoutWeight(1)
-                      Text('›').fontColor(this.accent).fontSize(19)
-                    }.width('48.5%').height(56).padding(12).borderRadius(17).margin({bottom:10})
+                      Text(b.name).fontSize(15).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary')).layoutWeight(1)
+                      InkIcon({symbol:20,side:15,tint:$r('app.color.ui_text_muted')})
+                    }.width('48.5%').constraintSize({minHeight:54}).padding(12).borderRadius(16).margin({bottom:10})
                       .backgroundColor($r('app.color.ui_surface')).onClick(()=>this.choose(b))
                   },(b:Board)=>this.host()+b.slug)
                 }
               })
               Text('起点排行榜 ↗').fontColor(this.accent).padding(15).onClick(()=>this.open(this.original()))
             } else {
-              if(this.level===0){
-                Row(){
-                  Text('人气新书').fontSize(21).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary'))
-                  Blank()
-                  Text('刷新').fontColor(this.accent).onClick(()=>this.load(false,true))
-                }.width('100%')
-                Scroll(){
-                  Row({space:12}){
-                    ForEach(this.picks,(b:RankBook)=>{ this.tile(b,true) },(b:RankBook)=>b.id)
-                  }.alignItems(VerticalAlign.Top)
-                }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
-                Row(){
-                  Text('全部榜单').fontWeight(FontWeight.Bold).fontSize(17).fontColor(this.accent)
-                  Blank()
-                  Text('畅销 · 推荐 · 新书   ›').fontSize(13).fontColor(this.accent)
-                }.width('100%').padding(16).backgroundColor($r('app.color.ui_surface_button')).borderRadius(17)
-                  .margin({top:10,bottom:18}).onClick(()=>{this.level=1})
+              if (this.level === 0) { this.qidianPicks() }
+              if (this.level === 2) {
+                Row({ space: 8 }) {
+                  if (this.page.categories.length) { this.filter(true) }
+                  if (this.board.slug === 'yuepiao' || this.page.periods.length > 1) { this.filter(false) }
+                }.width('100%').padding({ top: 6, bottom: 8 })
+                  .bindSheet($$this.filtering, this.selectionSheet(), discoverySheet(SheetSize.FIT_CONTENT))
               }
-              Row(){
-                Text(this.level===0?'月票总榜':(this.female?'女频':'男频')).fontSize(20).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary'))
-                Blank()
-                Text('起点原榜 ↗').fontColor(this.accent).fontSize(14).onClick(()=>this.open(this.original()))
-              }.width('100%').margin({bottom:8})
-              if(this.level===2 && this.page.categories.length>0){ this.filter(this.page.categories,true,'全部分类') }
-              if(this.level===2 && this.board.slug==='yuepiao'){ this.filter(this.months(),false,'当月') }
-              else if(this.level===2 && this.page.periods.length>1){this.filter(this.page.periods.slice(1),false,this.page.periods[0].name)}
-              ForEach(this.page.books,(b:RankBook)=>{
-                this.tile(b,false)
-                Divider().opacity(0.2)
-              },(b:RankBook)=>b.id+':'+b.rank+':'+b.votes+':'+b.words)
-              if(this.message){ Text(this.message).padding(12).fontColor($r('app.color.ui_text_secondary')) }
-              if(this.busy){ LoadingProgress().width(32).height(32).color(this.accent) }
-              else if(this.page.books.length>0 && (this.level===0 || this.page.nextPath)){
-                Button('继续查看排名  ↓').backgroundColor($r('app.color.ui_surface_button')).fontColor(this.accent)
-                  .onClick(()=>this.load(true))
+              if (this.page.books.length || this.level === 2) {
+                Row() {
+                  Text(this.stamp()).layoutWeight(1).fontSize(12).fontColor($r('app.color.ui_text_muted'))
+                  Text('刷新').fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.accent).height(48)
+                    .enabled(!this.busy).onClick(() => this.load(false, true))
+                }.width('100%')
+              }
+              ForEach(this.page.books, (book: RankBook) => {
+                RankedTitle({ book: book, picked: () => this.showBook(book) })
+              }, (b: RankBook): string => b.id + ':' + b.rank + ':' + b.votes + ':' + b.words)
+              if (this.message) {
+                Text(this.message).padding(12).fontSize(14).fontColor($r('app.color.ui_text_muted'))
+              }
+              if (this.busy || (!this.page.books.length && !this.message)) {
+                Text('正在读取排名…').width('100%').height(this.page.books.length ? 55 : this.level === 2 ? 80 : 130)
+                  .fontSize(14).textAlign(TextAlign.Center).fontColor($r('app.color.ui_text_muted'))
+              } else if (!this.page.books.length || this.level === 0 || this.page.nextPath) {
+                Button(this.page.books.length ? '继续查看排名   ↓' : '重新加载', { type: ButtonType.Normal })
+                  .width('100%').height(48).borderRadius(14).fontSize(15).fontWeight(FontWeight.Bold)
+                  .backgroundColor(InkTheme.soft(this.tint)).fontColor(this.accent)
+                  .onClick(() => this.load(this.page.books.length > 0,!this.page.books.length))
               }
             }
-          }.width('100%').padding({bottom:125})
-        }.layoutWeight(1).scrollBar(BarState.Off)
-      }.width('100%').height('100%').padding({left:20,right:20}).safeAreaPadding({top:8})
-        .bindSheet($$this.showing,this.details(),{height:'76%',showClose:true})
-    }.width('100%').height('100%').onVisibleAreaChange([0.1],(_visible:boolean,ratio:number)=>{
+          }.width('100%').padding({ top: 4, bottom: 125 })
+        }.width('100%').align(Alignment.Top).layoutWeight(1).scrollBar(BarState.Off)
+      }.width('100%').height('100%').padding({left:18,right:18}).constraintSize({ maxWidth: 760 })
+        .bindSheet($$this.showing, this.details(), discoverySheet(SheetSize.FIT_CONTENT))
+        .onAreaChange((_: Area, area: Area) => {
+          this.viewportHeight = Number(area.height);
+          this.compact = Number(area.width) < 320 || (this.getUIContext().px2vp(this.getUIContext().fp2px(16)) / 16) > 1.25;
+        })
+    }.width('100%').height('100%').backgroundColor($r('app.color.ui_background')).onVisibleAreaChange([0.1],(_visible:boolean,ratio:number)=>{
       if(ratio>0.1 && !this.render){this.render=true}
     })
   }
@@ -500,6 +740,10 @@ export struct Plaza {
 
 @Component
 struct FanqiePanel {
+  @StorageLink('readerTint') private tint: number = 0
+  @Prop compact: boolean = false
+  @Prop viewportHeight: number = 720
+  @State private rankError: boolean = false
   @Prop @Watch('reload') female: boolean = false
   @Prop accent: ResourceColor = $r('sys.color.brand')
   selectBook: (book:RankBook)=>void = ()=>{}
@@ -557,6 +801,7 @@ struct FanqiePanel {
     const token = ++this.rankTicket
     const path = this.path()
     const old = this.cache.get(path)
+    this.rankError = false
     this.chart = old ?? new FqPage()
     this.message = ''
     this.loading = false
@@ -571,7 +816,10 @@ struct FanqiePanel {
       if (page.partial) this.message = '部分作品暂未加载'
       else this.cache.set(path,page)
     } catch (_) {
-      if (token===this.rankTicket) this.message = old ? '刷新失败，保留上次结果' : '暂未获取榜单，请重试'
+      if (token===this.rankTicket) {
+        this.rankError = true
+        this.message = old ? '已保留上次结果' : '暂未获取榜单'
+      }
     } finally { if (token===this.rankTicket) this.loading = false }
   }
 
@@ -585,95 +833,118 @@ struct FanqiePanel {
 
   @Builder
   private directory() {
-    Column({space:14}) {
-      Text((this.female?'女频':'男频')+(this.fresh?'新书榜':'阅读榜')+' · 分类').fontSize(20)
-        .fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary')).width('100%')
-      Scroll(){
-        Flex({wrap:FlexWrap.Wrap,justifyContent:FlexAlign.SpaceBetween}) {
-          ForEach(this.options,(choice:FqCategory)=>{
-            Text(choice.name).width('32%').height(44).margin({bottom:10}).borderRadius(15)
-              .backgroundColor($r('app.color.ui_surface_button')).textAlign(TextAlign.Center).fontSize(14)
-              .fontColor(choice.id===this.category.id?this.accent:$r('app.color.ui_text_primary'))
-              .fontWeight(choice.id===this.category.id?FontWeight.Bold:FontWeight.Medium)
-              .onClick(()=>{
-                this.choosing=false
-                if (choice.id===this.category.id) return
-                this.category=choice
-                this.switched()
-              })
-          },(choice:FqCategory)=>choice.id)
-        }
-      }.layoutWeight(1)
-      Text('查看番茄原榜 ↗').fontColor(this.accent).onClick(()=>{this.choosing=false;this.openRank(FQ_SITE+this.path())})
-    }.width('100%').height('100%').padding(22)
+    Column() {
+      Column() {
+        Row().width(36).height(4).borderRadius(2).opacity(0.45)
+          .backgroundColor($r('app.color.ui_text_muted')).margin({ top: 10, bottom: 4 })
+        Scroll() {
+          Column() {
+            Text((this.female ? '女频' : '男频') + (this.fresh ? '新书榜' : '阅读榜') + ' · 分类')
+              .fontSize(21).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary')).width('100%')
+            if (this.options.length) {
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(this.options, (choice: FqCategory) => {
+                  Button(choice.name, { type: ButtonType.Normal })
+                    .width(this.compact ? '48%' : '31.33%').constraintSize({ minHeight: 48 }).borderRadius(14)
+                    .margin({ top: 10, left: '1%', right: '1%' }).padding({ left: 4, right: 4, top: 8, bottom: 8 })
+                    .fontSize(14).fontWeight(FontWeight.Bold)
+                    .fontColor(choice.id === this.category.id ? this.accent : $r('app.color.ui_text_primary'))
+                    .backgroundColor(choice.id === this.category.id ? InkTheme.soft(this.tint) : $r('app.color.ui_surface'))
+                    .onClick(() => {
+                      this.choosing = false;
+                      if (choice.id === this.category.id) return;
+                      this.category = choice;
+                      this.switched();
+                    })
+                }, (choice: FqCategory): string => choice.id)
+              }.width('100%')
+            } else {
+              Text('重新读取分类').height(48).fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.accent)
+                .onClick(() => { this.choosing = false; this.rank(true); })
+            }
+            Text('查看番茄原榜  ↗').height(48).fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.accent)
+              .onClick(() => { this.choosing = false; this.openRank(FQ_SITE + this.path()); })
+          }.width('100%').padding({ left: 16, right: 16, top: 14, bottom: 20 })
+        }.width('100%').constraintSize({ maxHeight: this.viewportHeight * 0.8 })
+      }.width('100%').constraintSize({ maxWidth: 560 }).backgroundColor($r('app.color.ui_background'))
+        .borderRadius(26).clip(true)
+    }.width('100%').padding({ left: 10, right: 10, bottom: 34 })
   }
 
-  private shown(): RankBook[] {
-    const books:RankBook[] = []
-    for (let i=0; i<Math.min(3,this.picks.length); i++) books.push(this.picks[(this.rotation+i)%this.picks.length])
-    return books
+  @Builder
+  private boardTab(newBooks: boolean) {
+    Button(newBooks ? '新书榜' : '阅读榜', { type: ButtonType.Normal })
+      .height(48).layoutWeight(1).fontSize(15).fontWeight(FontWeight.Bold).borderRadius(14).padding(2)
+      .fontColor(this.fresh === newBooks ? this.accent : $r('app.color.ui_text_muted'))
+      .backgroundColor(this.fresh === newBooks ? InkTheme.soft(this.tint) : Color.Transparent)
+      .animation({ duration: 190, curve: Curve.EaseOut })
+      .onClick(() => {
+        if (this.fresh === newBooks) return;
+        this.fresh = newBooks;
+        this.switched();
+      })
   }
 
   build() {
-    Column(){
-      Row(){
-        Text(this.female?'女频精选':'男频精选').fontSize(21).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary'))
-        Blank()
+    Column() {
+      Row() {
+        Text(this.female ? '女频精选' : '男频精选').fontSize(20).fontColor($r('app.color.ui_text_primary'))
+          .fontWeight(FontWeight.Bold).height(48).layoutWeight(1)
         if (this.homeError) {
-          Text('重试').fontColor(this.accent).onClick(()=>this.home(true))
-        } else if (this.picks.length>3) {
-          Text('换一批').fontColor(this.accent).onClick(()=>{
-            this.getUIContext().animateTo({duration:210},()=>{this.rotation=(this.rotation+3)%this.picks.length})
-          })
+          Text('重试').fontSize(14).fontColor(this.accent).fontWeight(FontWeight.Bold).height(48)
+            .onClick(() => this.home(true))
+        } else if (this.picks.length > 3) {
+          Text('换一批').fontSize(14).fontColor(this.accent).fontWeight(FontWeight.Bold).height(48)
+            .onClick(() => {
+              this.getUIContext().animateTo({ duration: 190, curve: Curve.EaseOut }, () => {
+                this.rotation = (this.rotation + 3) % this.picks.length;
+              });
+            })
         }
-      }.width('100%').margin({bottom:12})
-      if (!this.picks.length) {
-        Text(this.homeError?'精选暂不可用':'正在读取精选作品…').fontSize(14).fontColor($r('app.color.ui_text_secondary')).height(100)
+      }.width('100%')
+      if (this.picks.length) {
+        FeaturedTitles({ books: this.picks, rotation: this.rotation, selectBook: (book: RankBook) => this.selectBook(book) })
+      } else {
+        Text(this.homeError ? '精选暂不可用' : '正在读取精选作品…').width('100%').fontSize(14)
+          .fontColor($r('app.color.ui_text_muted')).padding({ top: 12, bottom: 22 })
       }
-      Row({space:16}){
-        ForEach(this.shown(),(book:RankBook)=>{
-          Column({space:5}){
-            Column(){ Jacket({bid:book.id,title:book.title,remote:book.cover || ''}) }.width('100%').aspectRatio(0.72)
-            Text(book.title).fontWeight(FontWeight.Medium).fontSize(14).maxLines(2).height(40)
-              .textOverflow({overflow:TextOverflow.Ellipsis}).fontColor($r('app.color.ui_text_primary')).width('100%')
-            Text(book.author).fontSize(12).fontColor($r('app.color.ui_text_secondary')).maxLines(1).width('100%')
-          }.layoutWeight(1).onClick(()=>this.selectBook(book))
-        },(book:RankBook)=>'pick:'+book.id+book.cover)
-      }.width('100%').alignItems(VerticalAlign.Top).margin({bottom:18})
-      Row(){
-        ForEach(['阅读榜','新书榜'],(label:string,i:number)=>{
-          Text(label).height(38).width(74).fontSize(15).fontWeight(FontWeight.Medium).borderRadius(18)
-            .textAlign(TextAlign.Center).fontColor(this.fresh===(i===1)?this.accent:$r('app.color.ui_text_secondary'))
-            .backgroundColor(this.fresh===(i===1)?$r('app.color.ui_surface'):Color.Transparent)
-            .onClick(()=>{if (this.fresh!==(i===1)){this.fresh=i===1;this.switched()}})
-        })
-        Blank()
-        Text(this.category.name+'  ﹀').fontColor(this.accent).fontSize(14).padding(8)
-          .onClick(()=>{if (this.options.length) this.choosing=true;else if (!this.loading) this.rank(true)})
-      }.width('100%').backgroundColor($r('app.color.ui_surface_button')).padding(4).borderRadius(22)
-        .bindSheet($$this.choosing,this.directory(),{height:'72%',showClose:true})
-      Row({space:14}){
-        Text(this.loading?'正在更新…':this.message || (this.chart.books.length?'按在读人数排名':'该分类暂无上榜作品'))
-          .fontColor($r('app.color.ui_text_secondary')).fontSize(13).layoutWeight(1)
-        if (!this.loading){Text('刷新').fontColor(this.accent).fontSize(14).onClick(()=>{this.home(true);this.rank(true)})}
-        Text('原榜 ↗').fontColor(this.accent).fontSize(14).onClick(()=>this.openRank(FQ_SITE+this.path()))
-      }.width('100%').height(46)
-      ForEach(this.chart.books,(book:RankBook)=>{
-        Row(){
-          Text(String(book.rank).padStart(2,'0')).width(36).fontSize(18).fontWeight(FontWeight.Bold)
-            .fontColor(book.rank<=3?'#CE6742':$r('app.color.ui_text_muted'))
-          Column(){ Jacket({bid:book.id,title:book.title,remote:book.cover || ''}) }.width(54).height(76)
-          Column({space:5}){
-            Text(book.title).fontSize(17).fontWeight(FontWeight.Bold).maxLines(2)
-              .textOverflow({overflow:TextOverflow.Ellipsis}).fontColor($r('app.color.ui_text_primary'))
-            Text(book.author+' · '+book.category).fontSize(13).fontColor($r('app.color.ui_text_secondary')).maxLines(1)
-            Text(book.votes || book.words).fontSize(13).fontColor(this.accent)
-          }.alignItems(HorizontalAlign.Start).layoutWeight(1).margin({left:14})
-        }.padding({top:11,bottom:11}).width('100%').onClick(()=>this.selectBook(book))
-        Divider().opacity(0.2)
-      },(book:RankBook)=>this.path()+':'+this.chart.time+':'+book.id)
-      if (this.loading) { LoadingProgress().width(32).height(32).color(this.accent) }
-      else { Text('到番茄查看完整榜单 ↗').padding(16).fontColor(this.accent).onClick(()=>this.openRank(FQ_SITE+this.path())) }
+      Row() {
+        this.boardTab(false)
+        this.boardTab(true)
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 4 }) {
+            Text(this.category.name).fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.accent)
+              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
+            InkIcon({ symbol: 14, side: 16, tint: this.accent })
+          }.width('100%').justifyContent(FlexAlign.Center)
+        }.layoutWeight(1.5).constraintSize({ minHeight: 48 }).padding(2).backgroundColor(Color.Transparent)
+          .borderRadius(14).onClick(() => { this.choosing = true; })
+      }.width('100%').padding(4).backgroundColor($r('app.color.ui_surface'))
+        .border({ width: 0.65, radius: 18, color: $r('app.color.ui_border') }).borderRadius(18)
+        .bindSheet($$this.choosing, this.directory(), discoverySheet(SheetSize.FIT_CONTENT))
+      Row({ space: 14 }) {
+        Text(this.loading ? '正在更新…' : this.message || (this.chart.books.length ? '按在读人数排名' : '该分类暂无上榜作品'))
+          .fontColor($r('app.color.ui_text_muted')).fontSize(13).layoutWeight(1)
+        if (!this.loading) {
+          Text(this.rankError ? '重试' : '刷新').fontColor(this.accent).fontSize(14).fontWeight(FontWeight.Bold)
+            .height(48).onClick(() => this.rank(true))
+        }
+        Text('原榜 ↗').fontColor(this.accent).fontSize(14).fontWeight(FontWeight.Bold)
+          .height(48).onClick(() => this.openRank(FQ_SITE + this.path()))
+      }.width('100%').constraintSize({ minHeight: 48 })
+      ForEach(this.chart.books, (book: RankBook) => {
+        RankedTitle({ book: book, picked: () => this.selectBook(book) })
+          .transition(TransitionEffect.opacity(0.35).combine(TransitionEffect.translate({ y: 8 }))
+            .animation({ duration: 190, curve: Curve.EaseOut }))
+      }, (book: RankBook): string => this.path() + ':' + this.chart.time + ':' + book.id)
+      if (!this.loading) {
+        Button(this.chart.books.length ? '到番茄查看完整榜单  ↗' : '选择其他分类', { type: ButtonType.Normal })
+          .fontSize(15).fontWeight(FontWeight.Bold).width('100%').height(48).borderRadius(14)
+          .fontColor(this.accent).backgroundColor(InkTheme.soft(this.tint)).onClick(() => {
+            if (this.chart.books.length) this.openRank(FQ_SITE + this.path());
+            else this.choosing = true;
+          })
+      }
     }.width('100%')
   }
 }

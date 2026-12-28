@@ -30,22 +30,23 @@ export default function localUnitTest() {
       expect(new OnlineDownloadCancelToken().reason).assertEqual('下载已取消');
     });
 
-    it('systemDarkModeMakesEveryReaderThemeBlackWithLightText', 0, () => {
-      for (let theme = 0; theme < 4; theme++) {
-        expect(AppTheme.readerBackground(theme, true)).assertEqual('#000000');
-        expect(AppTheme.readerTextColor(theme, true)).assertEqual('#D7D9D7');
-        expect(AppTheme.readerSecondaryTextColor(theme, true)).assertEqual('#A7ABA8');
-        expect(AppTheme.readerBarBackground(theme, true)).assertEqual('#F0181818');
+    it('readerPapersMatchAndroidAndPreserveHistoricalHarmonyIds', 0, () => {
+      const paper = ['#FAF7F0', '#F4E4C6', '#DCE8D2', '#151515', '#ECECEC', '#12342F'];
+      const ink = ['#24211D', '#302415', '#243321', '#E8E1D7', '#202020', '#DDE8D5'];
+      for (let theme = 0; theme < 6; theme++) {
+        expect(AppTheme.readerBackground(theme, false)).assertEqual(paper[theme]);
+        expect(AppTheme.readerTextColor(theme, false)).assertEqual(ink[theme]);
       }
     });
 
-    it('leavingSystemDarkModeRestoresTheSelectedReaderTheme', 0, () => {
-      expect(AppTheme.readerBackground(0, false)).assertEqual('#F7F4ED');
-      expect(AppTheme.readerBackground(1, false)).assertEqual('#E7E1CF');
-      expect(AppTheme.readerBackground(2, false)).assertEqual('#DDE8DD');
-      expect(AppTheme.readerBackground(3, false)).assertEqual('#1D211F');
-      expect(AppTheme.readerTextColor(0, false)).assertEqual('#282A27');
-      expect(AppTheme.readerTextColor(3, false)).assertEqual('#D7D9D7');
+    it('systemDarkModeDoesNotOverwriteTheSelectedPaper', 0, () => {
+      for (let theme = 0; theme < 6; theme++) {
+        const before = AppTheme.readerBackground(theme, false);
+        expect(AppTheme.readerBackground(theme, true)).assertEqual('#151515');
+        expect(AppTheme.readerTextColor(theme, true)).assertEqual('#E8E1D7');
+        expect(AppTheme.readerSecondaryTextColor(theme, true)).assertEqual('#C2BEB7');
+        expect(AppTheme.readerBackground(theme, false)).assertEqual(before);
+      }
     });
 
     it('publishesOnlyContiguousChaptersWhenWorkersFinishOutOfOrder', 0, () => {

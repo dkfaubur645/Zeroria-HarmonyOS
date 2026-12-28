@@ -9,6 +9,26 @@ const {OnlineBookExporter:X}=load('data/OnlineBookExporter');
 const {ArchiveGuard:G}=load('parser/ArchiveGuard');
 const {LocalFiles:F}=load('data/LocalFiles');
 const {TxtParser:T}=load('parser/TxtParser');
+// ArkUI keeps the same builder branch mounted when switching shelves. A mutable
+// prop passed by value here used to leave the first tab highlighted forever.
+const shelfSwitch=fs.readFileSync('entry/src/main/ets/components/ShelfSwitch.ets','utf8');
+assert.doesNotMatch(shelfSwitch,/this\.(?:tab|actionText)\([^\n]*this\.(?:comic|novels|group)/);
+assert.match(shelfSwitch,/\.backgroundColor\(this\.comic === target \?/);
+assert.match(shelfSwitch,/\.accessibilitySelected\(this\.comic === target\)/);
+assert.match(shelfSwitch,/\.accessibilityText\(label \+ '书架，共 ' \+ \(target \? this\.comics : this\.novels\)/);
+assert.match(shelfSwitch,/InkIcon\(\{ symbol: target \? 29 : 34/);
+assert.match(shelfSwitch,/\.layoutWeight\(1\)\.justifyContent\(FlexAlign.Center\)/);
+// Use one recognizer per item. Releasing a long press must never open the reader.
+const indexPage=fs.readFileSync('entry/src/main/ets/pages/Index.ets','utf8');
+const bookItems=indexPage.split('private BookshelfContent() {')[1].split('private shelfOption(')[0];
+assert.equal((bookItems.match(/\.priorityGesture\(GestureGroup\(GestureMode\.Exclusive,\s*LongPressGesture\(\{duration:450\}\)\.onAction\(\(\)=>this\.openBookActions\(book\)\),\s*TapGesture\(\)\.onAction\(\(\)=>this\.selectBook\(book\)\)/g)||[]).length,2);
+const {ReadingDuration:D}=load('data/ReadingDuration');
+assert.deepEqual([0,1,59999,60000,3600000,3660000].map(D.summary),
+  ['0 分钟','不足 1 分钟','不足 1 分钟','1 分钟','1 小时 0 分钟','1 小时 1 分钟']);
+assert.equal(D.chart(59000),'<1m');
+assert.equal(D.percent(30000,1),50);
+assert.equal(D.percent(150000,1),100);
+assert.equal(D.percent(60000,0),0);
 const savedComic=Object.assign(new BookRecord(),{fileType:'cbz',totalChapters:3,currentChapterIndex:2});
 assert.equal(S.comicProgress(savedComic),'第 3 / 3 页');
 savedComic.totalChapters=2;
