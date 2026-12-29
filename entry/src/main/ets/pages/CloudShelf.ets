@@ -64,7 +64,6 @@ struct CloudShelf {
   @State private assignment: string = '';
   @State private subjects: string[] = [];
   @State private single: ShelfEntry | undefined = undefined;
-  private searchInput: TextInputController = new TextInputController();
   private rowKey: string = '';
   private resultKey: string = '';
   private entries: ShelfEntry[] = [];
@@ -166,7 +165,7 @@ struct CloudShelf {
 
   private showPane(name: string): void {
     if (this.busy) return;
-    if (this.bookPage() && this.allRows().length) this.searchInput.stopEditing();
+    if (this.bookPage() && this.allRows().length) this.getUIContext().getFocusController().clearFocus();
     this.pane = name;
     this.showing = true;
   }
@@ -698,10 +697,10 @@ struct CloudShelf {
     if (this.bookPage() && this.allRows().length) {
       Row() {
         InkIcon({ symbol: 5, side: 19, tint: $r('app.color.ui_text_muted') })
-        TextInput({ text: this.query, placeholder: '搜索书名或作者', controller: this.searchInput })
+        TextInput({ text: this.query, placeholder: '搜索书名或作者' })
           .layoutWeight(1).height(48).fontSize(15).padding({ left: 9, right: 8 })
           .fontColor($r('app.color.ui_text_primary')).placeholderColor($r('app.color.ui_text_muted')).caretColor(this.accent())
-          .backgroundColor(Color.Transparent).enabled(!this.busy).enterKeyType(EnterKeyType.Search).onSubmit(() => this.searchInput.stopEditing())
+          .backgroundColor(Color.Transparent).enabled(!this.busy).enterKeyType(EnterKeyType.Search).onSubmit(() => this.getUIContext().getFocusController().clearFocus())
           .onChange((word: string) => { this.query = word; this.limit = 50; this.scroller.scrollEdge(Edge.Top); })
         Button({ type: ButtonType.Normal }) {
           InkIcon({ symbol: 13, side: 22, tint: this.filtered() ? this.accent() : $r('app.color.ui_text_primary') })

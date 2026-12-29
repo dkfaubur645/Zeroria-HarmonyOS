@@ -1,3 +1,4 @@
+import { StorageIO } from '../data/StorageIO';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 
@@ -8,7 +9,9 @@ export class ArchiveGuard {
       throw new Error('压缩包偏移或目录大小无效');
     }
     const buf = new ArrayBuffer(size);
-    if (fs.readSync(fd, buf, {offset: start, length: size}) !== size) throw new Error('压缩包读取不完整');
+    try {
+      if (fs.readSync(fd, buf, {offset: start, length: size}) !== size) throw new Error('压缩包读取不完整');
+    } catch (e) { throw StorageIO.failure('无法读取压缩包目录', e as Error); }
     return new Uint8Array(buf);
   }
 
@@ -21,10 +24,9 @@ export class ArchiveGuard {
 
   static check(path: string, maxBytes: number = 512 * 1024 * 1024, maxFiles: number = 16000,
     limits?: Map<string,number>, maxFile: number = 256 * 1024 * 1024): string[] {
-    const size = fs.statSync(path).size;
+    const size = StorageIO.size(path);
     if (size < 22 || size > maxBytes) throw new Error('压缩包为空或过大');
-    const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
-    try {
+    return StorageIO.using<string[]>(path, fs.OpenMode.READ_ONLY, (file: fs.File): string[] => {
       const length = Math.min(size, 65557);
       const tail = new DataView(ArchiveGuard.bytes(file.fd, size - length, length).buffer);
       let e = length - 22;
@@ -75,6 +77,6 @@ export class ArchiveGuard {
       }
       if (at !== span) throw new Error('压缩包尾部数据异常');
       return paths;
-    } finally { fs.closeSync(file); }
+    });
   }
 }

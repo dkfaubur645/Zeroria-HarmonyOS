@@ -1,3 +1,4 @@
+import { UiFeedback } from '../data/UiFeedback';
 import { preferences } from '@kit.ArkData';
 import { batteryInfo } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
@@ -170,10 +171,21 @@ export struct ReaderTray {
   aboutToDisappear(): void {
     this.mounted = false;
     if (this.adjusted) {
-      this.pref?.putSync('novelLight',this.light);
-      this.pref?.flush().catch(() => {});
+      const ui = this.getUIContext();
+      try {
+        if (!this.pref) throw new Error('Preferences unavailable');
+        this.pref.putSync('novelLight',this.light);
+        this.pref.flush().catch(() => UiFeedback.toast(ui, '本次阅读亮度未能保存'));
+      } catch (_) {
+        UiFeedback.toast(ui, '本次阅读亮度未能保存');
+      }
     }
-    if (this.adjusted) this.hostWindow?.setWindowBrightness(this.priorLight).catch(() => {});
+    try {
+      if (this.adjusted) this.hostWindow?.setWindowBrightness(this.priorLight)
+        .catch(() => console.warn('Cannot restore window brightness'));
+    } catch (_) {
+      console.warn('Window unavailable for brightness restoration');
+    }
     this.hostWindow = undefined;
   }
 
@@ -272,9 +284,12 @@ export struct ReaderSettingsSheet {
     if (key === 'readerVolume') this.volume = enabled;
     else this.follow = enabled;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    const db = preferences.getPreferencesSync(context,{name:'plaza'});
-    db.putSync(key,enabled);
-    db.flush().catch(() => {});
+    try {
+      const db = preferences.getPreferencesSync(context, { name: 'plaza' });
+      UiFeedback.save(this.getUIContext(), db, key, enabled);
+    } catch (_) {
+      UiFeedback.toast(this.getUIContext(), '本次阅读设置未能保存');
+    }
   }
 
   @Builder

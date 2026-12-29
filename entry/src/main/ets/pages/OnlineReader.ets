@@ -1,3 +1,4 @@
+import { UiFeedback } from '../data/UiFeedback';
 import { KeyCode } from '@kit.InputKit';
 import { curves } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
@@ -95,7 +96,7 @@ struct OnlineReader {
       new NovelReading(ctx).remember(session.book,chapter.title,chapter.url,this.scrolled,this.pageIndex);
       session.refresh();
     } catch (_) {
-      this.getUIContext().getPromptAction().showToast({message:'本机未能保存试读进度'});
+      UiFeedback.toast(this.getUIContext(), '本机未能保存试读进度');
     }
   }
 
@@ -333,9 +334,12 @@ struct OnlineReader {
     if (key === 'curl') {
       this.curl = value === 1;
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const db = preferences.getPreferencesSync(context,{name:'plaza'});
-      db.putSync('curl',this.curl);
-      db.flush();
+      try {
+        const db = preferences.getPreferencesSync(context, { name: 'plaza' });
+        UiFeedback.save(this.getUIContext(), db, 'curl', this.curl);
+      } catch (_) {
+        UiFeedback.toast(this.getUIContext(), '本次翻页设置未能保存');
+      }
       return;
     }
     this.changed = true;
@@ -522,23 +526,31 @@ struct OnlineReader {
       this.openTrial(this.currentIndex + direction,0,direction < 0 ? -1 : 0);
       return;
     }
-    this.pendingDirection = direction;
-    this.pendingLoadKind = 'chapter';
-    this.visitedSitePages.clear();
-    this.loading = true;
-    this.statusText = direction < 0 ? '正在加载上一章…' : '正在加载下一章…';
-    this.controller.loadUrl(url);
+    this.navigate(url, direction, 'chapter', direction < 0 ? '正在加载上一章…' : '正在加载下一章…');
   }
 
   private loadSitePage(url: string, append: boolean): void {
     if (url.length === 0 || this.loading || this.visitedSitePages.has(url)) return;
-    if (!append) this.visitedSitePages.clear();
-    this.pendingDirection = append ? 1 : -1;
-    this.pendingLoadKind = append ? 'append' : 'page';
+    this.navigate(url, append ? 1 : -1, append ? 'append' : 'page',
+      append ? '正在加载本章下一页…' : '正在加载本章上一页…');
+  }
+
+  private navigate(url: string, direction: number, kind: string, status: string): void {
+    try {
+      this.controller.loadUrl(url);
+    } catch (_) {
+      // A detached WebView should leave the current chapter and navigation intact.
+      this.loading = false;
+      this.statusText = '网页暂时无法打开，请稍后重试';
+      UiFeedback.toast(this.getUIContext(), this.statusText);
+      return;
+    }
+    if (kind !== 'append') this.visitedSitePages.clear();
+    this.pendingDirection = direction;
+    this.pendingLoadKind = kind;
     this.continuationStartPage = this.pages.length;
     this.loading = true;
-    this.statusText = append ? '正在加载本章下一页…' : '正在加载本章上一页…';
-    this.controller.loadUrl(url);
+    this.statusText = status;
   }
 
   private turnPage(target: number): void {

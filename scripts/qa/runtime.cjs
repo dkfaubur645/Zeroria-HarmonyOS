@@ -23,6 +23,10 @@ const fileIo = {
   fsyncSync:fs.fsyncSync, closeSync:f=>fs.closeSync(f.fd??f),statSync:p=>typeof p==='number'?fs.fstatSync(p):fs.statSync(p),
   lstatSync:fs.lstatSync,listFileSync:fs.readdirSync,copyFileSync:fs.copyFileSync,renameSync:fs.renameSync,unlinkSync:fs.unlinkSync,rmdirSync:fs.rmdirSync
 };
+// Only advertise the crypto operations implemented by this host adapter.
+const capabilities = new Set(['MessageDigest','Key.AsymKey','Signature'].map(name =>
+  'SystemCapability.Security.CryptoFramework.' + name));
+global.canIUse = name => capabilities.has(name);
 const app = new Map();
 global.AppStorage ??= {get:k=>app.get(k),setOrCreate:(k,v)=>app.set(k,v)};
 const store = new Map();
@@ -51,7 +55,7 @@ const kits={
 };
 const loaded=new Map();
 function load(name) {
-  const file=path.resolve(root,'ets',name.endsWith('.ets')?name:name+'.ets');
+  const file=path.resolve(root,'ets',/\.e?ts$/.test(name)?name:name+(fs.existsSync(path.resolve(root,'ets',name+'.ets'))?'.ets':'.ts'));
   if(loaded.has(file))return loaded.get(file).exports;
   const output=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2021}}).outputText;
   const module={exports:{}};

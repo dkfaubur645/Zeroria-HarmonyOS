@@ -25,6 +25,7 @@ import {
 import { ErrorText } from './ErrorText';
 import { PrivateStore } from './PrivateStore';
 import { LibraryStore } from './LibraryStore';
+import { StorageIO } from './StorageIO';
 
 const SYNC_ROOT = 'NovelReaderSync/';
 const MANIFEST_PATH = `${SYNC_ROOT}manifest.json`;
@@ -258,7 +259,11 @@ export class WebDavClient {
       if (status !== 200) throw new Error('正文读取失败， HTTP ' + status);
       await ArchiveTransfer.verify(pending,digest);
       this.archive.check();
-      fs.renameSync(pending,file);
+      try {
+        fs.renameSync(pending,file);
+      } catch (e) {
+        throw StorageIO.failure('无法保存已校验的正文，已保留原文件',e as Error);
+      }
       return true;
     } finally { LibraryStore.deleteRecursively(pending); }
   }
@@ -387,6 +392,7 @@ export class WebDavClient {
       await this.request('DELETE', temporary);
     } catch (error) {
       // The destination is already published; stale cache cleanup is best effort.
+      console.warn('同步完成，但服务器临时文件清理失败');
     }
   }
 
@@ -476,14 +482,25 @@ export class WebDavSyncService {
     this.context = context;
   }
 
+  private parseConfig(text: string): WebDavConfig {
+    let config: WebDavConfig;
+    try {
+      config = JSON.parse(text) as WebDavConfig;
+    } catch (_) {
+      // A JSON parser error may quote part of the saved password.
+      throw new Error('WebDAV 配置无法读取，已保留原配置');
+    }
+    if (!config || typeof config.url !== 'string' || typeof config.password !== 'string' ||
+      typeof config.username !== 'string') throw new Error('原配置异常，已保留原配置');
+    return config;
+  }
+
   loadConfig(): WebDavConfig {
     const value = PrivateStore.get('dav');
-    if (value) return JSON.parse(value) as WebDavConfig;
+    if (value) return this.parseConfig(value);
     const path = this.configPath();
-    if (!fs.accessSync(path)) return new WebDavConfig();
-    const config = JSON.parse(fs.readTextSync(path)) as WebDavConfig;
-    if (typeof config.url !== 'string' || typeof config.password !== 'string' ||
-      typeof config.username !== 'string') throw new Error('原配置异常，已保留原文件');
+    if (!StorageIO.exists(path)) return new WebDavConfig();
+    const config = this.parseConfig(StorageIO.readText(path));
     this.saveConfig(config);
     return config;
   }
@@ -493,7 +510,7 @@ export class WebDavSyncService {
     // plaintext file must not silently reconnect after a subsequent launch.
     const path = this.configPath();
     PrivateStore.remove('v2.active');
-    if (fs.accessSync(path)) fs.unlinkSync(path);
+    StorageIO.remove(path);
     PrivateStore.remove('dav');
     if (PrivateStore.get('dav') || CloudIdentity.active()) throw new Error('断开未完成，请重试');
   }
@@ -504,8 +521,7 @@ export class WebDavSyncService {
     config.enabled = config.url.length > 0;
     CloudIdentity.onAccountSaved(config);
     PrivateStore.put('dav', JSON.stringify(config));
-    const path = this.configPath();
-    if (fs.accessSync(path)) fs.unlinkSync(path);
+    StorageIO.remove(this.configPath());
   }
 
   async preview(config: WebDavConfig): Promise<LegacyReview> {
@@ -638,16 +654,22 @@ export class WebDavSyncService {
         snapshot.avatarPath = '';
         snapshot.avatarHash = '';
         snapshot.avatarUpdatedAt = manifest.profile.avatarUpdatedAt;
-      } else if (remoteHash !== snapshot.avatarHash || snapshot.avatarPath.length === 0 || !fs.accessSync(snapshot.avatarPath)) {
+      } else if (remoteHash !== snapshot.avatarHash || snapshot.avatarPath.length === 0 || !StorageIO.exists(snapshot.avatarPath)) {
         if (!/^[0-9a-f]{64}$/i.test(remoteHash)) throw new Error('头像摘要无效');
         const avatarBytes = await client.get(`${SYNC_ROOT}avatars/${remoteHash}`);
         if (avatarBytes !== undefined && avatarBytes.length > 0) {
           const avatarDir = `${this.context.filesDir}/avatars`;
           LibraryStore.ensureDirectory(avatarDir);
           const localAvatar = `${avatarDir}/avatar_${remoteHash.substring(0, 12) + WebDavSyncService.uuid()}.img`;
-          this.writeBytes(localAvatar, avatarBytes);
-          if ((await hash.hash(localAvatar, 'sha256')).toLowerCase() !== remoteHash.toLowerCase()) {
-            throw new Error('头像校验失败');
+          try {
+            this.writeBytes(localAvatar, avatarBytes);
+            if ((await hash.hash(localAvatar, 'sha256')).toLowerCase() !== remoteHash.toLowerCase()) {
+              throw new Error('头像校验失败');
+            }
+          } catch (e) {
+            try { StorageIO.remove(localAvatar); }
+            catch (_) { console.warn('同步头像校验失败，临时文件清理失败'); }
+            throw StorageIO.failure('头像写入或校验失败，已保留原头像',e as Error);
           }
           snapshot.avatarPath = localAvatar;
           snapshot.avatarHash = remoteHash;
@@ -674,7 +696,7 @@ export class WebDavSyncService {
         local.syncId = remote.syncId;
         this.applyRemoteBook(remote, local);
         if (remote.contentHash.length > 0 && (previousContentHash !== remote.contentHash || !local.chapterFilePath ||
-          !fs.accessSync(local.chapterFilePath))) {
+          !StorageIO.exists(local.chapterFilePath))) {
           await this.replaceBookPayload(local, remote, client);
         }
       }
@@ -697,18 +719,18 @@ export class WebDavSyncService {
     manifest.profile.name = snapshot.userName;
     manifest.profile.nameUpdatedAt = snapshot.profileUpdatedAt;
     if (snapshot.avatarUpdatedAt >= previous.profile.avatarUpdatedAt) {
-      if (snapshot.avatarHash.length > 0 && snapshot.avatarPath.length > 0 && fs.accessSync(snapshot.avatarPath)) {
+      if (snapshot.avatarHash.length > 0) {
+        if (!/^[a-f0-9]{64}$/i.test(snapshot.avatarHash)) throw new Error('本机头像摘要无效');
         const remoteAvatarPath = `${SYNC_ROOT}avatars/${snapshot.avatarHash}`;
         if (!(await client.exists(remoteAvatarPath))) {
-          const stat = fs.statSync(snapshot.avatarPath);
-          const buffer = new ArrayBuffer(stat.size);
-          const file = fs.openSync(snapshot.avatarPath, fs.OpenMode.READ_ONLY);
-          try {
-            fs.readSync(file.fd, buffer);
-          } finally {
-            fs.closeSync(file);
+          if (!snapshot.avatarPath || !StorageIO.exists(snapshot.avatarPath)) {
+            throw new Error('本机头像文件缺失，请重新选择头像');
           }
-          await client.putAtomic(remoteAvatarPath, new Uint8Array(buffer));
+          const bytes = this.readBytes(snapshot.avatarPath,100 * 1024 * 1024);
+          if (!bytes.length || DataCodec.hash(bytes) !== snapshot.avatarHash.toLowerCase()) {
+            throw new Error('本机头像已变化，已停止上传');
+          }
+          await client.putAtomic(remoteAvatarPath, bytes);
         }
       }
       manifest.profile.avatarHash = snapshot.avatarHash;
@@ -899,7 +921,7 @@ export class WebDavSyncService {
       await zlib.decompressFile(zipPath,dir);
       const metaPath = legacy ? this.findFile(dir,'book.json') : dir + '/book.json';
       if (!metaPath || !fs.accessSync(metaPath)) throw new Error('同步书籍包缺少 book.json');
-      const meta = JSON.parse(DataCodec.json(this.readBytes(metaPath),8 * 1024 * 1024)) as ArchiveMeta;
+      const meta = JSON.parse(DataCodec.json(this.readBytes(metaPath,8 * 1024 * 1024),8 * 1024 * 1024)) as ArchiveMeta;
       const root = metaPath.substring(0,metaPath.length - 'book.json'.length);
       if (meta.format !== 1 || !Array.isArray(meta.chapters) || !meta.chapters.length ||
         meta.chapters.length !== remote.totalChapters || meta.chapters.length > 50000) throw new Error('云端目录和章节数不符');
@@ -1287,58 +1309,54 @@ export class WebDavSyncService {
     return `${root}/${CONFIG_FILE}`;
   }
 
-  readBytes(path: string): Uint8Array {
-    const stat = fs.statSync(path);
-    const buffer = new ArrayBuffer(stat.size);
-    const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
-    try {
-      const length = fs.readSync(file.fd, buffer);
-      if (length !== stat.size) throw new Error('同步文件读取不完整');
-      return new Uint8Array(buffer, 0, length);
-    } finally {
-      fs.closeSync(file);
-    }
+
+  readBytes(path: string, max: number = ArchiveTransfer.LIMIT): Uint8Array {
+    return StorageIO.using<Uint8Array>(path, fs.OpenMode.READ_ONLY, (file: fs.File): Uint8Array => {
+      try {
+        const size = fs.statSync(file.fd).size;
+        if (!Number.isSafeInteger(size) || size < 0 || size > max) throw new Error('同步文件大小超出限制');
+        const buffer = new ArrayBuffer(size);
+        if (fs.readSync(file.fd, buffer) !== size) throw new Error('同步文件读取不完整');
+        return new Uint8Array(buffer);
+      } catch (e) {
+        throw StorageIO.failure('读取同步文件失败，请检查访问权限',e as Error);
+      }
+    });
   }
 
   writeBytes(path: string, bytes: Uint8Array): void {
-    const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-    try {
-      if (bytes.length && fs.writeSync(file.fd, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length)) !== bytes.length) {
-        throw new Error('数据写入不完整');
+    const mode = fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC;
+    StorageIO.using<void>(path, mode, (file: fs.File): void => {
+      try {
+        const payload = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length);
+        if (bytes.length && fs.writeSync(file.fd,payload) !== bytes.length) throw new Error('数据写入不完整');
+      } catch (e) {
+        throw StorageIO.failure('同步文件保存失败，请检查存储空间',e as Error);
       }
-    } finally {
-      fs.closeSync(file);
-    }
+    });
   }
 
   private writeText(path: string, value: string): void {
-    const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-    try {
-      fs.writeSync(file.fd, value);
-    } finally {
-      fs.closeSync(file);
-    }
+    this.writeBytes(path,DataCodec.encode(value));
   }
 
   private findFile(root: string, name: string): string {
-    const files = fs.listFileSync(root);
-    for (let index = 0; index < files.length; index++) {
-      const path = `${root}/${files[index]}`;
-      const stat = fs.statSync(path);
-      if (stat.isFile() && files[index] === name) {
-        return path;
-      }
-      if (stat.isDirectory()) {
-        const found = this.findFile(path, name);
-        if (found.length > 0) {
-          return found;
+    try {
+      for (const entry of StorageIO.list(root)) {
+        const path = root + '/' + entry;
+        const stat = fs.lstatSync(path);
+        if (stat.isSymbolicLink()) throw new Error('同步压缩包中含不允许的链接');
+        if (stat.isFile() && entry === name) return path;
+        if (stat.isDirectory()) {
+          const found = this.findFile(path, name);
+          if (found) return found;
         }
       }
+      return '';
+    } catch (e) {
+      throw StorageIO.failure('无法读取旧版同步压缩包目录',e as Error);
     }
-    return '';
   }
-
-
 
   private androidColorToHex(value: number): string {
     const rgb = (value >>> 0).toString(16).padStart(8, '0').substring(2).toUpperCase();

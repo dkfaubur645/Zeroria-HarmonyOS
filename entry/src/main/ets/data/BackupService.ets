@@ -16,6 +16,7 @@ import {
   NoteRecord
 } from '../model/Models';
 import { LibraryStore } from './LibraryStore';
+import { StorageIO } from './StorageIO';
 import { OnlineDownloadManager } from './OnlineDownloadManager';
 
 class AndroidBookInfo {
@@ -86,13 +87,15 @@ export class BackupService {
     if (uris.length === 0) {
       throw new Error('未选择保存位置');
     }
-    const file = fs.openSync(uris[0], fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-    try {
-      if (fs.writeSync(file.fd,bytes.buffer) !== bytes.length) throw new Error('备份写入不完整，请检查可用空间');
-      fs.fsyncSync(file.fd);
-    } finally {
-      fs.closeSync(file);
-    }
+    StorageIO.using<void>(uris[0], fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC, (file: fs.File): void => {
+      try {
+        const payload = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length);
+        if (fs.writeSync(file.fd,payload) !== bytes.length) throw new Error('备份写入不完整，请检查可用空间');
+        fs.fsyncSync(file.fd);
+      } catch (e) {
+        throw StorageIO.failure('备份保存失败，请检查存储空间后重试',e as Error);
+      }
+    });
     const omitted = snapshot.books.length - complete.length;
     return '已备份 ' + complete.length + ' 本文字书' + (omitted > 0 ? '，另有 ' + omitted + ' 本漫画或缺正文书籍未包含内容' : '');
   }
@@ -371,17 +374,17 @@ export class BackupService {
   }
 
   private static readUriText(uri: string): string {
-    const file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
-    try {
-      const stat = fs.statSync(file.fd);
-      if (stat.size < 2 || stat.size > BackupService.MAX_BYTES) throw new Error('文件为空或超过 64 MiB，请改用 WebDAV');
-      const buffer = new ArrayBuffer(stat.size);
-      const length = fs.readSync(file.fd, buffer);
-      if (length !== stat.size) throw new Error('备份读取不完整');
-      return DataCodec.text(new Uint8Array(buffer,0,length));
-    } finally {
-      fs.closeSync(file);
-    }
+    return StorageIO.using<string>(uri, fs.OpenMode.READ_ONLY, (file: fs.File): string => {
+      try {
+        const size = fs.statSync(file.fd).size;
+        if (size < 2 || size > BackupService.MAX_BYTES) throw new Error('文件为空或超过 64 MiB，请改用 WebDAV');
+        const buffer = new ArrayBuffer(size);
+        if (fs.readSync(file.fd, buffer) !== size) throw new Error('备份读取不完整');
+        return DataCodec.text(new Uint8Array(buffer));
+      } catch (e) {
+        throw StorageIO.failure('无法读取备份，请检查文件和访问权限',e as Error);
+      }
+    });
   }
 
   private static copyBook(source: BookRecord): BookRecord {

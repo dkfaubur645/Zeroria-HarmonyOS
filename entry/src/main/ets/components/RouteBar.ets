@@ -28,7 +28,7 @@ export struct RouteBar {
   }
 
   build() {
-    if (deviceInfo.sdkApiVersion >= 26) {
+    if (deviceInfo.apiAvailable('26.0.0')) {
       Tabs({ barPosition: BarPosition.End, index: this.current }) {
         ForEach([0,1,2,3,4], (i: number) => {
           TabContent() { Column() }.tabBar(this.item(i))

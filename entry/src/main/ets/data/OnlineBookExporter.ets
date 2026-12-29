@@ -1,3 +1,4 @@
+import { StorageIO } from './StorageIO';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { ChapterRecord } from '../model/Models';
@@ -28,15 +29,13 @@ export class OnlineBookExporter {
 
   private static writeTxt(path: string, title: string, author: string, description: string,
     chapters: Array<ChapterRecord>): void {
-    const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-    try {
-      fs.writeSync(file.fd, `${title}\n\n作者：${author}\n\n${description.trim()}\n\n`);
+    const mode = fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC;
+    StorageIO.using<void>(path, mode, (file: fs.File): void => {
+      OnlineBookExporter.writeString(file.fd, `${title}\n\n作者：${author}\n\n${description.trim()}\n\n`);
       chapters.forEach((chapter: ChapterRecord): void => {
-        fs.writeSync(file.fd, `${chapter.title}\n\n${chapter.content}\n\n`);
+        OnlineBookExporter.writeString(file.fd, `${chapter.title}\n\n${chapter.content}\n\n`);
       });
-    } finally {
-      fs.closeSync(file);
-    }
+    });
   }
 
   private static async writeEpub(directory: string, output: string, title: string, author: string,
@@ -121,12 +120,12 @@ export class OnlineBookExporter {
   }
 
   private static writeText(path: string, content: string): void {
-    const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-    try {
-      fs.writeSync(file.fd, content);
-    } finally {
-      fs.closeSync(file);
-    }
+    const mode = fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC;
+    StorageIO.using<void>(path, mode, (file: fs.File): void => OnlineBookExporter.writeString(file.fd, content));
+  }
+
+  private static writeString(fd: number, text: string): void {
+    OnlineBookExporter.writeBytes(fd, new util.TextEncoder().encodeInto(text));
   }
 
   private static zipEntry(path: string, name: string): ZipEntryInfo {
@@ -160,7 +159,7 @@ export class OnlineBookExporter {
         name.includes('\\') || seen.has(name)) throw new Error('书籍归档路径无效');
       seen.add(name);
       const path = root + '/' + name;
-      total += fs.statSync(path).size;
+      total += StorageIO.size(path);
       if (total > 104857600) throw new Error('当前同步对象上限为 100 MiB');
       entries.push(OnlineBookExporter.zipEntry(path,name));
     }
@@ -174,9 +173,9 @@ export class OnlineBookExporter {
   }
 
   private static writeStoredZip(path: string, entries: Array<ZipEntryInfo>): void {
-    const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-    let offset = 0;
-    try {
+    const mode = fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC;
+    StorageIO.using<void>(path, mode, (file: fs.File): void => {
+      let offset = 0;
       entries.forEach((entry: ZipEntryInfo): void => {
         entry.offset = offset;
         const header = new Uint8Array(30);
@@ -220,27 +219,24 @@ export class OnlineBookExporter {
       endView.setUint32(12, offset - centralOffset, true);
       endView.setUint32(16, centralOffset, true);
       OnlineBookExporter.writeBytes(file.fd, end);
-    } finally {
-      fs.closeSync(file);
-    }
+    });
   }
 
   private static writeBytes(fd: number, bytes: Uint8Array): void {
     if (bytes.byteLength === 0) return;
     const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-    if (fs.writeSync(fd, buf) !== bytes.byteLength) throw new Error('写入 EPUB 不完整');
+    try {
+      if (fs.writeSync(fd, buf) !== bytes.byteLength) throw new Error('导出文件写入不完整，请检查存储空间');
+    } catch (e) { throw StorageIO.failure('导出文件写入失败，请检查存储空间', e as Error); }
   }
 
   private static readBytes(path: string): Uint8Array {
-    const size = fs.statSync(path).size;
+    const size = StorageIO.size(path);
     const buffer = new ArrayBuffer(size);
-    const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
-    let length = 0;
-    try {
-      length = fs.readSync(file.fd, buffer);
-    } finally {
-      fs.closeSync(file);
-    }
+    const length = StorageIO.using<number>(path, fs.OpenMode.READ_ONLY, (file: fs.File): number => {
+      try { return fs.readSync(file.fd, buffer); }
+      catch (e) { throw StorageIO.failure('无法读取待导出的文件', e as Error); }
+    });
     if (length !== size) throw new Error('文件读取不完整');
     return new Uint8Array(buffer, 0, length);
   }

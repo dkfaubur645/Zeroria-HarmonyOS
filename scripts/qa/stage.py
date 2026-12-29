@@ -24,7 +24,7 @@ if not (DEST/'.sign').exists():
     (DEST/'.sign').symlink_to(ROOT/'.sign',target_is_directory=True)
 ets = DEST/'entry/src/main/ets'
 # Prevent access to daily books, private accounts, preferences or downloaded pages.
-for f in ets.rglob('*.ets'):
+for f in list(ets.rglob('*.ets')) + list(ets.rglob('*.ts')):
     t = f.read_text()
     t = re.sub(r'\b((?:this\.)?context(?:\(\))?\.(?:filesDir|cacheDir))\b',r"(\1 + '/qa_parity')", t)
     t = re.sub(r"(getPreferencesSync\(.*?\{\s*name:\s*)", r"\1'qa_' + ", t)

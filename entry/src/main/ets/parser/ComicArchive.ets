@@ -1,3 +1,4 @@
+import { StorageIO } from '../data/StorageIO';
 import { fileIo as fs, statfs } from '@kit.CoreFileKit';
 import { zlib } from '@kit.BasicServicesKit';
 import { image } from '@kit.ImageKit';
@@ -34,7 +35,9 @@ export class ComicArchive {
   }
 
   static space(root: string, required: number): void {
-    if (statfs.getFreeSizeSync(root) < required + 16 * 1024 * 1024) throw new Error('本机空间不足，请先释放空间再导入');
+    try {
+      if (statfs.getFreeSizeSync(root) < required + 16 * 1024 * 1024) throw new Error('本机空间不足，请先释放空间再导入');
+    } catch (e) { throw StorageIO.failure('无法确认本机剩余空间，已停止写入', e as Error); }
   }
 
   static checkImage(bytes: Uint8Array): string {
@@ -93,19 +96,20 @@ export class ComicArchive {
       result.description = '本地漫画 · ' + pages.length + ' 页' +
         (result.chapters.length === pages.length ? '' : ' · 长图已分为 ' + result.chapters.length + ' 段');
       return result;
+    } catch (e) {
+      throw StorageIO.failure('漫画解压或页面处理失败，请检查原文件及剩余空间', e as Error);
     } finally { LibraryStore.deleteRecursively(stage); }
   }
 
   static async dimensions(path: string): Promise<image.Size> {
-    const f = fs.openSync(path,fs.OpenMode.READ_ONLY);
-    try {
+    return StorageIO.usingAsync<image.Size>(path, fs.OpenMode.READ_ONLY, async (f: fs.File): Promise<image.Size> => {
       const source = image.createImageSource(f.fd);
       try {
         const size = (await source.getImageInfo()).size;
         ComicArchive.validateDimensions(size.width,size.height);
         return size;
       } finally { await source.release(); }
-    } finally { fs.closeSync(f); }
+    });
   }
 
   static validateDimensions(width: number, height: number): void {
@@ -114,9 +118,8 @@ export class ComicArchive {
   }
 
   static async prepare(path: string, dir: string, i: number): Promise<ChapterRecord[]> {
-    const fh = fs.openSync(path,fs.OpenMode.READ_ONLY);
-    const pages: ChapterRecord[] = [];
-    try {
+    return StorageIO.usingAsync<ChapterRecord[]>(path, fs.OpenMode.READ_ONLY, async (fh: fs.File): Promise<ChapterRecord[]> => {
+      const pages: ChapterRecord[] = [];
       const head = new ArrayBuffer(16);
       const ext = fs.readSync(fh.fd,head) === 16 ? ComicArchive.checkImage(new Uint8Array(head)) : '';
       if (!ext) throw new Error('第 ' + (i + 1) + ' 页不是有效的图片');
@@ -142,12 +145,13 @@ export class ComicArchive {
             try {
               const tileSize = (await tile.getImageInfo()).size;
               if (tileSize.width !== size.width || tileSize.height !== height) throw new Error('系统未能正确分割长图');
-              const handle = fs.openSync(file,fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
-              try {
+              const mode = fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY;
+              await StorageIO.usingAsync<void>(file, mode, async (handle: fs.File): Promise<void> => {
                 const packer = image.createImagePacker();
                 try { await packer.packToFile(tile,handle.fd,{format:'image/png',quality:100}); }
+                catch (e) { throw StorageIO.failure('第 ' + (i + 1) + ' 页分段写入失败', e as Error); }
                 finally { await packer.release(); }
-              } finally { fs.closeSync(handle); }
+              });
             } finally { await tile.release(); }
           }
           const page = new ChapterRecord('第 ' + (i+1) + ' 页' + (count > 1 ? ' · ' + (part+1) + '/' + count : ''),'image:' + file);
@@ -160,7 +164,7 @@ export class ComicArchive {
         }
         return pages;
       } finally { await source.release(); }
-    } finally { fs.closeSync(fh); }
+    });
   }
 
   static folder(root: string, out: string): void {

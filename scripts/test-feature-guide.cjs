@@ -18,7 +18,7 @@ assert.ok(logic.includes('advanceOnboarding'));
 const {outputText}=ts.transpileModule('class Host {\n'+logic+'\n}\nreturn Host;',{
   compilerOptions:{target:ts.ScriptTarget.ES2021,module:ts.ModuleKind.CommonJS}
 });
-const Host=vm.compileFunction(outputText,['FeatureGuide','OnboardingManager'],{filename:file})(F,G);
+const Host=vm.compileFunction(outputText,['FeatureGuide','OnboardingManager','UiFeedback'],{filename:file})(F,G,load('data/UiFeedback').UiFeedback);
 function host(hasBook=false) {
   return Object.assign(new Host(),{
     page:'shelf',appInForeground:true,context:()=>ctx,getUIContext:()=>({getPromptAction:()=>({showToast:()=>{}})}),isComicBook:()=>true,stopAutoCloud:()=>{},

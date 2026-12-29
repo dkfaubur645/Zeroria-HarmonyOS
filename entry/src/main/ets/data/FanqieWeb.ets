@@ -35,6 +35,7 @@ export class FanqieWeb {
   private static readonly PREFS_NAME: string = 'fanqie_web_books';
   private static readonly ENABLED_KEY: string = 'enabled';
   private static memoryEnabled: boolean = false;
+  private static sessionChoice: boolean = false;
   private static customCookieProvider: ((url: string) => string) | undefined = undefined;
 
   static setCookieProviderForTest(provider: ((url: string) => string) | undefined): void {
@@ -53,12 +54,14 @@ export class FanqieWeb {
   }
 
   static enabled(context?: common.UIAbilityContext): boolean {
+    // A failed write must never silently re-enable a previously disabled account.
+    if (FanqieWeb.sessionChoice) return FanqieWeb.memoryEnabled;
     const db = FanqieWeb.openPreferences(context);
     if (db === undefined) {
       return FanqieWeb.memoryEnabled;
     }
     try {
-      const value = db.getSync(FanqieWeb.ENABLED_KEY, false) as boolean;
+      const value = db.getSync(FanqieWeb.ENABLED_KEY, false) === true;
       FanqieWeb.memoryEnabled = value;
       return value;
     } catch (_) {
@@ -66,22 +69,23 @@ export class FanqieWeb {
     }
   }
 
-  static setEnabled(context: common.UIAbilityContext | undefined, value: boolean): void {
+  static async setEnabled(context: common.UIAbilityContext | undefined, value: boolean): Promise<boolean> {
+    FanqieWeb.sessionChoice = true;
     FanqieWeb.memoryEnabled = value;
-    const db = FanqieWeb.openPreferences(context);
-    if (db !== undefined) {
-      try {
-        db.putSync(FanqieWeb.ENABLED_KEY, value);
-        db.flush();
-      } catch (_) {
-        // Keep in-memory state consistent if disk flush fails.
-      }
-    }
     try {
       AppStorage.setOrCreate<boolean>('fanqieWebEnabled', value);
       AppStorage.setOrCreate<number>('fanqieRevision', Date.now());
     } catch (_) {
-      // Ignore outside UI runtime.
+      console.warn('番茄登录设置暂时无法通知界面');
+    }
+    const db = FanqieWeb.openPreferences(context);
+    if (!db) return false;
+    try {
+      db.putSync(FanqieWeb.ENABLED_KEY, value);
+      await db.flush();
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -89,7 +93,11 @@ export class FanqieWeb {
     if (FanqieWeb.customCookieProvider !== undefined) {
       return FanqieWeb.customCookieProvider(url);
     }
-    return webview.WebCookieManager.fetchCookieSync(url, false);
+    try {
+      return webview.WebCookieManager.fetchCookieSync(url, false);
+    } catch (_) {
+      throw new Error('暂时无法读取网页登录状态，请打开登录页后重试');
+    }
   }
 
   static async flushCookies(): Promise<void> {

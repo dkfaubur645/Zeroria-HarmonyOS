@@ -1,3 +1,4 @@
+import { StorageIO } from './StorageIO';
 import { ReaderNotes } from './ReaderNotes';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs, picker, hash } from '@kit.CoreFileKit';
@@ -84,6 +85,8 @@ export class LocalFiles {
         } finally { fs.closeSync(target); }
       } finally { fs.closeSync(source); }
       return '已导出 ' + ext.toUpperCase() + warning;
+    } catch (e) {
+      throw StorageIO.failure('导出失败，请检查目标目录权限及剩余空间', e as Error);
     } finally { LibraryStore.deleteRecursively(dir); }
   }
 

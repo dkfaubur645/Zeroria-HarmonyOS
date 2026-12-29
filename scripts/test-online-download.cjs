@@ -109,7 +109,7 @@ const kits = {
 };
 const moduleCache = new Map();
 function load(file) {
-  file = path.resolve(file.endsWith('.ets') ? file : `${file}.ets`);
+  file = path.resolve(/\.e?ts$/.test(file) ? file : file + (fs.existsSync(file + '.ets') ? '.ets' : '.ts'));
   if (moduleCache.has(file)) return moduleCache.get(file).exports;
   const module = { exports: {} };
   moduleCache.set(file, module);

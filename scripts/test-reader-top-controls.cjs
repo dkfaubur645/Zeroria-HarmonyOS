@@ -132,7 +132,7 @@ test('older systems never access the API 26 module on the main navigation', () =
     assert.equal(queries(), 0);
     assert.equal(rendered, undefined);
   }
-  assert.match(source, /if \(deviceInfo\.sdkApiVersion >= 26\)/);
+  assert.match(source, /if \(deviceInfo\.apiAvailable\('26\.0\.0'\)\)/);
 });
 
 test('disabled, unsupported, and failed material capabilities retain a readable themed fallback', () => {

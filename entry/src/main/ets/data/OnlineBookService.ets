@@ -713,15 +713,22 @@ export class OnlineBookService {
     if (this.sources.length > 0 && this.catalogGeneration === SourceCatalog.generation) {
       return;
     }
-    this.catalogGeneration = SourceCatalog.generation;
+    const generation = SourceCatalog.generation;
+    let parsed: OnlineSource[];
     if (typeof this.context.resourceManager.getRawFileContentSync === 'function') {
-      this.sources = new SourceCatalog(this.context).list().map((src: OnlineSource): OnlineSource => this.applySourceDefaults(src));
-      return;
+      parsed = new SourceCatalog(this.context).list();
+    } else {
+      try {
+        const bytes = await this.context.resourceManager.getRawFileContent('online_sources.json');
+        const json = util.TextDecoder.create('utf-8').decodeToString(bytes);
+        parsed = JSON.parse(json) as OnlineSource[];
+        if (!Array.isArray(parsed)) throw new Error('书源格式错误');
+      } catch (_) {
+        throw new Error('内置书源读取失败，请重试');
+      }
     }
-    const bytes = await this.context.resourceManager.getRawFileContent('online_sources.json');
-    const json = util.TextDecoder.create('utf-8').decodeToString(bytes);
-    const parsed = JSON.parse(json) as Array<OnlineSource>;
     this.sources = parsed.map((source: OnlineSource): OnlineSource => this.applySourceDefaults(source));
+    this.catalogGeneration = generation;
   }
 
   private applySourceDefaults(raw: OnlineSource): OnlineSource {

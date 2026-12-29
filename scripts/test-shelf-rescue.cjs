@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {context,load,fileIo}=require('./qa/runtime.cjs');
+const {AvatarFiles}=load('data/AvatarFiles');
 const {LibraryStore:L}=load('data/LibraryStore');
 const {LibrarySnapshot,BookRecord,NoteRecord,ChapterRecord}=load('model/Models');
 for (const missing of [false,true]) {
@@ -37,8 +38,19 @@ for (const missing of [false,true]) {
     assert.equal(fs.readFileSync(path+'.bak','utf8'),'broken');
     if(!missing) assert.equal(fs.readFileSync(path,'utf8'),'{');
     else assert.equal(fs.existsSync(path),false);
+    const avatars = c.filesDir + '/avatars';
+    fs.mkdirSync(avatars);
+    const portrait = avatars + '/avatar_1.png';
+    fs.writeFileSync(portrait, 'temporary');
+    assert.throws(()=>AvatarFiles.clear(c,[portrait]),/检查书库恢复点/);
+    assert.equal(fs.existsSync(portrait),true);
     L.rescue(c,name);
     const restored=L.load(c);
+    assert.deepEqual(fs.readFileSync(path + '.bak'), fs.readFileSync(path));
+    assert.equal(AvatarFiles.clear(c,[portrait]),1);
+    fs.writeFileSync(path, '{');
+    assert.equal(L.load(c).notes[0].noteText,'留存');
+    fs.copyFileSync(path + '.bak',path);
     assert.notEqual(restored.cloudEpoch,'old');
     assert.equal(restored.notes[0].noteText,'留存');
     assert.deepEqual(fs.readFileSync(restored.books[0].chapterFilePath),original);

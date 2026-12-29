@@ -9,6 +9,7 @@ import { OnlineBookResult } from '../model/Models';
 
 import { preferences } from '@kit.ArkData';
 import { CloudIdentity } from '../data/CloudIdentity';
+import { FanqieWeb } from '../data/FanqieWeb';
 import { Fanqie } from '../data/Fanqie';
 import { DavFixture } from './DavFixture';
 import { OnlineBookService, OnlineDownloadCancelToken } from '../data/OnlineBookService';
@@ -25,12 +26,13 @@ import { CloudLedger, CloudEvent } from '../data/CloudLedger';
 import { PrivateStore } from '../data/PrivateStore';
 import { common, Want } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { FaultLogger, hilog } from '@kit.PerformanceAnalysisKit';
+import { hiAppEvent, hilog } from '@kit.PerformanceAnalysisKit';
 import { http } from '@kit.NetworkKit';
 import { window } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { BookRecord, BookmarkRecord, NoteRecord, ChapterRecord, LibrarySnapshot, SyncTombstoneRecord } from '../model/Models';
 import { LibraryStore } from '../data/LibraryStore';
+import { StorageIO } from '../data/StorageIO';
 
 import { OnlineBookExporter } from '../data/OnlineBookExporter';
 import { BookImporter } from '../parser/BookImporter';
@@ -46,6 +48,12 @@ import { MangaDex } from '../comic/MangaDex';
 import { ComicMetadata } from '../comic/ComicMetadata';
 import { ComicQuery, comicError } from '../comic/Comics';
 import { ComicTransport } from '../comic/ComicTransport';
+
+interface FaultFields {
+  time?: number;
+  bundle_version?: string;
+  crash_type?: string;
+}
 
 class BrowserCase {
   api: number = 0;
@@ -71,10 +79,10 @@ export class Regression {
     await ComicSchedule.configure(ctx.abilityInfo.bundleName,false,false);
     const epochs = new Set<string>(['']);
     const root = LibraryStore.rootDir(ctx);
-    if (fs.accessSync(root)) {
+    if (StorageIO.exists(root)) {
       epochs.add(LibraryStore.load(ctx).cloudEpoch);
       for (const file of LibraryStore.history(ctx)) {
-        const data = JSON.parse(fs.readTextSync(root + '/recovery/' + file)) as LibrarySnapshot;
+        const data = JSON.parse(StorageIO.readText(root + '/recovery/' + file)) as LibrarySnapshot;
         if (data.cloudEpoch) epochs.add(data.cloudEpoch);
       }
     }
@@ -90,19 +98,26 @@ export class Regression {
     }
     Fanqie.clear();
     for (const key of ['onboarding','plaza','discovery','fanqie_web_books','comic_links','comic_visits']) {
-      await preferences.deletePreferences(ctx,'qa_' + key);
+      try {
+        await preferences.deletePreferences(ctx,'qa_' + key);
+      } catch (e) { throw StorageIO.failure('隔离测试偏好清理失败', e as Error); }
     }
     for (const dir of [ctx.filesDir + '/qa_parity',ctx.cacheDir + '/qa_parity']) {
       LibraryStore.deleteRecursively(dir);
-      if (fs.accessSync(dir)) throw new Error('fixture path');
+      if (StorageIO.exists(dir)) throw new Error('fixture path');
     }
     Regression.report('cleanup','files=0 cache=0 credentials=0');
   }
 
   static start(ctx: common.UIAbilityContext, want: Want): void {
     Regression.isolated(ctx);
-    for (const d of [ctx.filesDir + '/qa_parity', ctx.cacheDir + '/qa_parity']) {
-      if (!fs.accessSync(d)) fs.mkdirSync(d, true);
+    try {
+      for (const d of [ctx.filesDir + '/qa_parity', ctx.cacheDir + '/qa_parity']) {
+        LibraryStore.ensureDirectory(d);
+      }
+    } catch (_) {
+      Regression.report('setup','fixture directory unavailable');
+      return;
     }
     if (!LibraryStore.bookDirectory(ctx,'qa-1').startsWith(ctx.filesDir + '/qa_parity/')) throw new Error('Isolation');
     if (want.parameters?.parity === 'results') hilog.info(0x0000,'ZParity','%{public}s',Regression.results.slice(-24).join(' | '));
@@ -131,8 +146,13 @@ export class Regression {
         ' notes=' + s.notes.length + ' imports=' + ImportLog.list(ctx).length +
         ' step=' + (OnboardingManager.deferredReader(ctx)?.id ?? 'done'));
     }
+    if (operation === 'warningQA') {
+      Regression.warningChecks(ctx).catch(() => Regression.report(operation,'failed'));
+    }
     if (operation === 'avatarQA') {
-      const draft = Regression.fixture(ctx,ctx.cacheDir + '/qa_parity','picture.png');
+      let draft: string;
+      try { draft = Regression.fixture(ctx,ctx.cacheDir + '/qa_parity','picture.png'); }
+      catch (_) { Regression.report(operation,'image fixture unavailable'); return; }
       AvatarFiles.crop(ctx,draft,1.6,0.3,0.1).then(async (file:string) => {
         const pix = await AvatarFiles.preview(file);
         const info = await pix.getImageInfo();
@@ -334,32 +354,66 @@ export class Regression {
   }
 
   private static async faults(): Promise<void> {
+    // Only subscribe during the explicit QA probe. Never export raw payloads or
+    // follow log paths supplied by a system event.
+    const watcher: hiAppEvent.Watcher = {
+      name: 'ZParityFaults',
+      appEventFilters: [{ domain: hiAppEvent.domain.OS,
+        names: [hiAppEvent.event.APP_CRASH, hiAppEvent.event.APP_FREEZE] }]
+    };
+    let active = false;
     try {
-      const faults = await FaultLogger.query(FaultLogger.FaultType.NO_SPECIFIC);
+      const holder = hiAppEvent.addWatcher(watcher);
+      if (!holder) throw new Error('Fault subscription unavailable');
+      active = true;
+      holder.setRow(10);
+      await new Promise<void>((done) => setTimeout(done, 1000));
+      const events: hiAppEvent.AppEventInfo[] = holder.takeNext()?.appEventInfos ?? [];
       let found = 0;
-      for (const f of faults) {
-        if (f.timestamp < Date.now() - 3600000 || f.timestamp > Date.now() + 1000) continue;
-        const info = f.summary + ' ' + f.reason + ' ' + f.fullLog;
+      for (const event of events) {
+        const fields = event.params as FaultFields;
+        const timestamp = Number(fields.time);
+        if (!Number.isFinite(timestamp) || timestamp < Date.now() - 3600000 || timestamp > Date.now() + 1000) continue;
+        const info = JSON.stringify(event.params);
+        const type = event.name === hiAppEvent.event.APP_FREEZE ? 4 :
+          /js/i.test(fields.crash_type ?? '') ? 3 : /native|cpp/i.test(fields.crash_type ?? '') ? 2 : 0;
         const frames = info.match(/(?:Index|LibraryStore|ComicReader|ComicService|ComicHub|OnlineComicReader|ComicQueue|ComicSites|SourceCatalog|ComicArchive|BookImporter)\.ets:\d+(?::\d+)?/g);
-        const version = info.match(/(?:Version|VersionName|versionName)\s*[:=]\s*([0-9.]{3,20})/);
-        const reason = info.match(/(?:Error name|Error type|Exception|Reason)\s*[:=]\s*([a-zA-Z0-9_]{1,30})/);
+        const version = (fields.bundle_version ?? '').match(/^([0-9.]{3,20})$/);
+        const reason = info.match(/(?:Error name|Error type|Exception|Reason|"name"|"reason")\s*[:=]\s*"?([a-zA-Z0-9_]{1,30})/);
         const mentions = ['书库已更新','停止写入','TypeError','ReferenceError','RangeError','SyntaxError','BusinessError','onAppForegroundChanged','onPageShow','reloadLibrary','persistProgress','onDownloadedChaptersChanged','saveView','loadChapters','setShelf'].filter((s: string): boolean => info.includes(s));
-        Regression.report('local-fault','ageSec=' + Math.floor((Date.now()-f.timestamp)/1000) +
+        Regression.report('local-fault','ageSec=' + Math.floor((Date.now()-timestamp)/1000) +
           ' version=' + (version ? version[1] : 'unknown') + ' reason=' + (reason ? reason[1] : 'unknown') +
-          ' tags=' + mentions.join(',') + ' type=' + f.type + ' stale=' + info.includes('书库已更新') + ' loc=' +
+          ' tags=' + mentions.join(',') + ' type=' + type + ' stale=' + info.includes('书库已更新') + ' loc=' +
           (frames ? frames.slice(0,4).join(' ') : 'other'));
         found++;
       }
       Regression.report('local-fault','count=' + found);
-    } catch (e) { Regression.report('local-fault','not available ' + String(e.code)); }
+    } catch (e) {
+      Regression.report('local-fault','not available ' + String(e.code));
+    } finally {
+      if (active) {
+        try { hiAppEvent.removeWatcher(watcher); }
+        catch (_) { Regression.report('local-fault','watcher cleanup failed'); }
+      }
+    }
+  }
+
+  private static rawFixture(ctx: common.UIAbilityContext, name: string): Uint8Array {
+    try {
+      return ctx.resourceManager.getRawFileContentSync('qa-' + name);
+    } catch (e) { throw StorageIO.failure('无法读取内置测试样本', e as Error); }
   }
 
   private static fixture(ctx: common.UIAbilityContext, root: string, name: string): string {
     const path = root + '/' + name;
-    const bytes = ctx.resourceManager.getRawFileContentSync('qa-' + name);
-    const f = fs.openSync(path,fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-    try { fs.writeSync(f.fd,bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.length)); }
-    finally { fs.closeSync(f); }
+    const bytes = Regression.rawFixture(ctx, name);
+    const mode = fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC;
+    StorageIO.using<void>(path, mode, (f: fs.File): void => {
+      try {
+        const written = fs.writeSync(f.fd, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length));
+        if (written !== bytes.length) throw new Error('测试样本写入不完整');
+      } catch (e) { throw StorageIO.failure('测试样本写入失败', e as Error); }
+    });
     return path;
   }
 
@@ -491,6 +545,40 @@ export class Regression {
     } catch (e) { Regression.report('files',phase + ' failed ' + String(e.message).slice(0,110)); }
   }
 
+  private static async warningChecks(ctx: common.UIAbilityContext): Promise<void> {
+    Regression.isolated(ctx);
+    const dir = ctx.cacheDir + '/qa_parity/warning-check';
+    const file = dir + '/sample';
+    let result = '';
+    try {
+      LibraryStore.ensureDirectory(dir);
+      LibraryStore.writeAtomic(file,'original');
+      LibraryStore.ensureDirectory(file + '.tmp');
+      let rejected = false;
+      try { LibraryStore.writeAtomic(file,'replacement'); } catch (_) { rejected = true; }
+      const kept = rejected && fs.readTextSync(file) === 'original' && fs.statSync(file + '.tmp').isDirectory();
+      const manager = ctx.resourceManager;
+      const bytes = manager.getRawFileContentSync('catalog/source_versions.json');
+      const pem = DataCodec.text(manager.getRawFileContentSync('catalog/public.pem'));
+      const sig = DataCodec.text(manager.getRawFileContentSync('catalog/source_versions.sig'));
+      const signed = DataCodec.verifyIndex(pem,sig,bytes);
+      bytes[0] ^= 1;
+      const rejectedChange = !DataCodec.verifyIndex(pem,sig,bytes);
+      const prefs = preferences.getPreferencesSync(ctx,{name:'qa_discovery'});
+      prefs.putSync('warning-probe',true);
+      await prefs.flush();
+      const saved = prefs.getSync('warning-probe',false) === true &&
+        await FanqieWeb.setEnabled(ctx,false) && !FanqieWeb.enabled(ctx);
+      result = 'oldFile=' + kept + ' signature=' + signed +
+        ' rejectedChange=' + rejectedChange + ' preferences=' + saved;
+    } catch (e) {
+      throw StorageIO.failure('隔离存储或验签测试无法完成', e as Error);
+    } finally {
+      LibraryStore.deleteRecursively(dir);
+    }
+    Regression.report('warningQA',result);
+  }
+
   static async check(ctx: common.UIAbilityContext): Promise<void> {
     const s = LibraryStore.load(ctx);
     try {
@@ -535,7 +623,7 @@ export class Regression {
     const offset = TextAnchors.locate(original,pos);
     const time = Date.now()-start;
     start = Date.now();
-    const src = image.createImageSource(ctx.resourceManager.getRawFileContentSync('qa-large.png').buffer);
+    const src = image.createImageSource(Regression.rawFixture(ctx,'large.png').buffer);
     try {
       const pixels = await src.createPixelMap();
       const info = await pixels.getImageInfo();

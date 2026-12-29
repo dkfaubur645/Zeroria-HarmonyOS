@@ -1,3 +1,4 @@
+import { UiFeedback } from '../data/UiFeedback';
 // SPDX-License-Identifier: AGPL-3.0-only
 // Source attribution and brand notices under section 7(c), (e) are in NOTICE.
 import { common } from '@kit.AbilityKit';
@@ -21,7 +22,7 @@ export struct OpenSourcePanel {
       this.detailTitle = title;
       this.detailBody = util.TextDecoder.create('utf-8').decodeToString(bytes);
     } catch (_) {
-      this.getUIContext().getPromptAction().showToast({ message: '无法读取许可文件，请前往项目仓库查看' });
+      UiFeedback.toast(this.getUIContext(), '无法读取许可文件，请前往项目仓库查看');
     }
   }
 
@@ -29,9 +30,9 @@ export struct OpenSourcePanel {
     try {
       const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, OpenSourcePanel.PROJECT_URL);
       pasteboard.getSystemPasteboard().setDataSync(data);
-      this.getUIContext().getPromptAction().showToast({ message: '已复制项目地址' });
+      UiFeedback.toast(this.getUIContext(), '已复制项目地址');
     } catch (_) {
-      this.getUIContext().getPromptAction().showToast({ message: '复制失败' });
+      UiFeedback.toast(this.getUIContext(), '复制失败');
     }
   }
 

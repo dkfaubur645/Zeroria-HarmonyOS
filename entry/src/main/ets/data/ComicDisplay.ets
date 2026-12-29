@@ -1,3 +1,4 @@
+import { StorageIO } from './StorageIO';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { ComicOptions } from '../model/Models';
@@ -84,8 +85,7 @@ export class ComicDisplay {
 
   static async trimScale(path: string): Promise<number> {
     if (!path.startsWith('/') || path.includes('..')) return 1;
-    const f = fs.openSync(path,fs.OpenMode.READ_ONLY);
-    try {
+    return StorageIO.usingAsync<number>(path, fs.OpenMode.READ_ONLY, async (f: fs.File): Promise<number> => {
       const src = image.createImageSource(f.fd);
       try {
         const n = 96;
@@ -99,6 +99,6 @@ export class ComicDisplay {
           return n / (n - 2 * margin);
         } finally { await pixels.release(); }
       } finally { await src.release(); }
-    } finally { fs.closeSync(f); }
+    });
   }
 }

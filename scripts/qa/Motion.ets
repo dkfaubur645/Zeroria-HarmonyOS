@@ -42,18 +42,31 @@ export class Motion extends FrameCallback {
     const packer = image.createImagePacker();
     try {
       for (let i = 0; i < this.maps.length; i++) {
-        const bytes = await packer.packToData(this.maps[i],{format:'image/jpeg',quality:83});
+        let bytes: ArrayBuffer;
+        try {
+          bytes = await packer.packToData(this.maps[i],{format:'image/jpeg',quality:83});
+        } catch (_) {
+          hilog.warn(0,'ZParity','cannot encode frame %{public}d',i);
+          return;
+        }
         const client = http.createHttp();
         try {
           const res = await client.request('http://127.0.0.1:46837/fixture/frame-' + this.name + '-' + i + '.jpg',
             {method:http.RequestMethod.PUT,extraData:bytes,connectTimeout:1500,readTimeout:2400,usingCache:false});
-          if (res.responseCode >= 300) throw new Error('Frame rejected');
+          if (res.responseCode < 200 || res.responseCode >= 300) throw new Error('Frame rejected');
+        } catch (_) {
+          hilog.warn(0,'ZParity','loopback rejected frame %{public}d',i);
+          return;
         } finally { client.destroy(); }
       }
       hilog.info(0,'ZParity','motion %{public}s %{public}s',this.name,this.ticks.join(','));
     } finally {
-      for (const map of this.maps) map.release();
-      packer.release();
+      for (const map of this.maps) {
+        try { await map.release(); }
+        catch (_) { hilog.warn(0,'ZParity','frame release failed'); }
+      }
+      try { await packer.release(); }
+      catch (_) { hilog.warn(0,'ZParity','encoder release failed'); }
     }
   }
 }

@@ -1,3 +1,4 @@
+import { UiFeedback } from '../data/UiFeedback';
 import { promptAction, UIContext } from '@kit.ArkUI';
 import { ComicOptions } from '../model/Models';
 import { ComicDisplay } from '../data/ComicDisplay';
@@ -54,7 +55,7 @@ export struct ComicPreferences {
     if (key === 'speed') {
       this.options.speed = SPEEDS[value];
       if (value > 0 && this.options.mode !== 1) {
-        this.getUIContext().getPromptAction().showToast({message:'自动滚动在纵向连续模式生效'});
+        UiFeedback.toast(this.getUIContext(), '自动滚动在纵向连续模式生效');
       }
     }
   }

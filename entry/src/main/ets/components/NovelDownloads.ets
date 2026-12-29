@@ -1,3 +1,4 @@
+import { UiFeedback } from '../data/UiFeedback';
 import { display } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { InkTheme } from '../data/InkTheme';
@@ -56,7 +57,7 @@ export struct NovelDownloads {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     const format = book.fileType.toLowerCase().endsWith('epub') ? 'epub' : 'txt';
     if (!OnlineDownloadManager.shared().start(context, book.origin, format)) {
-      this.getUIContext().getPromptAction().showToast({ message: '已有一本书正在下载，请稍候' });
+      UiFeedback.toast(this.getUIContext(), '已有一本书正在下载，请稍候');
     }
   }
 

@@ -1,5 +1,5 @@
+import { StorageIO } from '../data/StorageIO';
 import { common } from '@kit.AbilityKit';
-import { fileIo as fs } from '@kit.CoreFileKit';
 import { BookRecord, ComicOptions, LibrarySnapshot } from '../model/Models';
 import { LibraryStore } from '../data/LibraryStore';
 import { ComicDisplay } from '../data/ComicDisplay';
@@ -22,10 +22,11 @@ export class ComicLibrary {
     const file = this.directory + '/profile.json';
     let exists = false;
     for (const path of [file,file + '.bak']) {
-      if (!fs.accessSync(path)) continue;
+      if (!StorageIO.exists(path)) continue;
       exists = true;
+      const text = StorageIO.readText(path);
       try {
-        const p = JSON.parse(fs.readTextSync(path)) as ComicProfile;
+        const p = JSON.parse(text) as ComicProfile;
         if (!Array.isArray(p.sources) || !Array.isArray(p.jobs) || !Array.isArray(p.history)) continue;
         const sources = ComicSource.defaults();
         const ordered: ComicSource[] = [];
@@ -53,10 +54,15 @@ export class ComicLibrary {
   }
 
   update(change: (p: ComicProfile) => void): ComicProfile {
+    const path = this.directory + '/profile.json';
     const profile = this.profile();
+    // The bookshelf backup validator expects a books array. Save the validated
+    // comic profile itself so a broken primary never replaces a usable backup.
+    const previous = StorageIO.exists(path) ? JSON.stringify(profile) : '';
     change(profile);
     LibraryStore.ensureDirectory(this.directory);
-    LibraryStore.writeAtomic(this.directory + '/profile.json',JSON.stringify(profile),true);
+    if (previous) LibraryStore.writeAtomic(path + '.bak', previous);
+    LibraryStore.writeAtomic(path, JSON.stringify(profile));
     return profile;
   }
 

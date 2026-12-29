@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { fileIo as fs } from '@kit.CoreFileKit';
+import { StorageIO } from './StorageIO';
 import { util } from '@kit.ArkTS';
 import { DailyReadingRecord, LibrarySnapshot } from '../model/Models';
 import { ComicArchive } from '../parser/ComicArchive';
@@ -62,7 +62,11 @@ export class CloudExtras {
           const size = await ComicArchive.dimensions(path);
           if (size.width > 2048 || size.height > 2048) throw new Error('头像不能超过 2048 像素');
         } catch (_) {
-          if (fs.accessSync(path)) fs.unlinkSync(path);
+          try {
+            StorageIO.remove(path);
+          } catch (cleanup) {
+            throw new Error('云端头像无效，临时文件清理失败，已保留原头像');
+          }
           throw new Error('云端头像无效或尺寸过大，保留原头像');
         }
       }
@@ -107,11 +111,11 @@ export class CloudExtras {
           patch[key] = local[key];
           dirty = true;
           if (key === 'avatarHash' && s.avatarHash) {
-            if (!s.avatarPath.startsWith(context.filesDir + '/') || s.avatarPath.includes('..') || !fs.accessSync(s.avatarPath) ||
-              fs.statSync(s.avatarPath).size > 12582912) throw new Error('未找到可同步头像或大小超过 12 MiB');
+            if (!s.avatarPath.startsWith(context.filesDir + '/') || s.avatarPath.includes('..') || !StorageIO.exists(s.avatarPath) ||
+              StorageIO.size(s.avatarPath) > 12582912) throw new Error('未找到可同步头像或大小超过 12 MiB');
             const size = await ComicArchive.dimensions(s.avatarPath);
             if (size.width > 2048 || size.height > 2048) throw new Error('头像不能超过 2048 像素');
-            const bytes = new WebDavSyncService(context).readBytes(s.avatarPath);
+            const bytes = new WebDavSyncService(context).readBytes(s.avatarPath, 12582912);
             if (DataCodec.hash(bytes) !== s.avatarHash.toLowerCase()) throw new Error('头像摘要发生变化');
             await dav.putObject(s.avatarHash.toLowerCase(),bytes,true);
           }

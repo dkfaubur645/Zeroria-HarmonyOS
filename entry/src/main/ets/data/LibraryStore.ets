@@ -1,3 +1,4 @@
+import { StorageIO } from './StorageIO';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { BookRecord, ChapterRecord, DailyReadingRecord, LibrarySnapshot, NoteRecord, ReaderSettings, ShelfSection } from '../model/Models';
@@ -15,7 +16,7 @@ export class LibraryStore {
       // A previous known-good copy protects the bookshelf from interrupted writes or malformed JSON.
       snapshot = LibraryStore.readSnapshot(`${path}.bak`);
     }
-    if (!snapshot && (fs.accessSync(path) || fs.accessSync(path + '.bak'))) {
+    if (!snapshot && (StorageIO.exists(path) || StorageIO.exists(path + '.bak'))) {
       throw new Error('书库文件异常，已停止写入。请从恢复点恢复');
     }
     return snapshot ?? new LibrarySnapshot();
@@ -39,11 +40,17 @@ export class LibraryStore {
       .forEach((stored: BookRecord): void => { snapshot.books.push(stored); });
     if (current && current.revision > (snapshot.revision ?? 0) &&
       (current.operationId ?? '') !== (snapshot.operationId ?? '')) throw new Error('书库已更新，请重新打开');
-    if (!current && (fs.accessSync(root + '/' + LIBRARY_FILE) || fs.accessSync(root + '/' + LIBRARY_FILE + '.bak'))) {
+    if (!current && (StorageIO.exists(root + '/' + LIBRARY_FILE) || StorageIO.exists(root + '/' + LIBRARY_FILE + '.bak'))) {
       throw new Error('已停止写入损坏的书库');
     }
-    snapshot.revision = Math.max(snapshot.revision ?? 0, current?.revision ?? 0) + 1;
-    LibraryStore.writeAtomic(root + '/' + LIBRARY_FILE, JSON.stringify(snapshot), true);
+    const previousRevision = snapshot.revision;
+    snapshot.revision = Math.max(previousRevision ?? 0, current?.revision ?? 0) + 1;
+    try {
+      LibraryStore.writeAtomic(root + '/' + LIBRARY_FILE, JSON.stringify(snapshot), true);
+    } catch (e) {
+      snapshot.revision = previousRevision;
+      throw e as Error;
+    }
   }
 
   static normalizeSnapshot(snapshot: LibrarySnapshot): LibrarySnapshot {
@@ -204,14 +211,10 @@ export class LibraryStore {
   }
 
   static ensureDirectory(path: string): void {
-    let exists = false;
     try {
-      exists = fs.accessSync(path);
-    } catch (error) {
-      exists = false;
-    }
-    if (!exists) {
-      fs.mkdirSync(path, true);
+      if (!fs.accessSync(path)) fs.mkdirSync(path, true);
+    } catch (e) {
+      throw StorageIO.failure('无法创建目录，请检查访问权限和存储空间', e as Error);
     }
   }
 
@@ -261,8 +264,8 @@ export class LibraryStore {
 
   static history(context: common.UIAbilityContext): string[] {
     const dir = LibraryStore.rootDir(context) + '/recovery';
-    if (!fs.accessSync(dir)) return [];
-    return fs.listFileSync(dir).filter((name: string): boolean =>
+    if (!StorageIO.exists(dir)) return [];
+    return StorageIO.list(dir).filter((name: string): boolean =>
       /^[0-9]+-[a-z]+-[a-z0-9-]+\.json$/.test(name)).sort().reverse();
   }
 
@@ -281,10 +284,19 @@ export class LibraryStore {
   static commit(context: common.UIAbilityContext, next: LibrarySnapshot, reason: string, prepared: string = ''): void {
     const token = prepared || LibraryStore.checkpoint(context, reason, next.revision);
     if (LibraryStore.load(context).revision !== next.revision) throw new Error('书库已发生变化，请重试');
+    const previousEpoch = next.cloudEpoch;
+    const previousOperation = next.operationId;
     if (reason === 'restore' || reason === 'undo') next.cloudEpoch = LibraryStore.unique('restore');
     next.operationId = token;
     next.revision++;
-    LibraryStore.writeAtomic(LibraryStore.rootDir(context) + '/' + LIBRARY_FILE, JSON.stringify(next), true);
+    try {
+      LibraryStore.writeAtomic(LibraryStore.rootDir(context) + '/' + LIBRARY_FILE, JSON.stringify(next), true);
+    } catch (e) {
+      next.cloudEpoch = previousEpoch;
+      next.operationId = previousOperation;
+      next.revision--;
+      throw e as Error;
+    }
   }
 
   static recover(context: common.UIAbilityContext, name: string): LibrarySnapshot {
@@ -307,7 +319,7 @@ export class LibraryStore {
     const next = LibraryStore.readSnapshot(root + '/recovery/' + name);
     if (!next) throw new Error('该恢复点不可用，请选择其他时间');
     const live = root + '/' + LIBRARY_FILE;
-    const files = [live,live + '.bak'].filter((path: string): boolean => fs.accessSync(path));
+    const files = [live,live + '.bak'].filter((path: string): boolean => StorageIO.exists(path));
     if (!files.length || files.some((path: string): boolean => !!LibraryStore.readSnapshot(path))) {
       throw new Error('书库状态已变化，请先重试读取');
     }
@@ -316,21 +328,38 @@ export class LibraryStore {
     LibraryStore.ensureDirectory(directory);
     for (const path of files) {
       const target = directory + '/' + (path === live ? LIBRARY_FILE : LIBRARY_FILE + '.bak');
-      fs.copyFileSync(path,target);
-      if (fs.statSync(path).size !== fs.statSync(target).size || LibraryStore.readSnapshot(target)) {
-        throw new Error('无法确认当前书库状态，请先重试读取');
+      try {
+        fs.copyFileSync(path,target);
+        if (fs.statSync(path).size !== fs.statSync(target).size || LibraryStore.readSnapshot(target)) {
+          throw new Error('无法确认当前书库状态，请先重试读取');
+        }
+      } catch (e) {
+        throw StorageIO.failure('保存原书库副本失败，已停止恢复', e as Error);
       }
     }
     next.cloudEpoch = LibraryStore.unique('restore');
     next.operationId = token;
     next.revision++;
-    LibraryStore.writeAtomic(live,JSON.stringify(next));
+    const restored = JSON.stringify(next);
+    LibraryStore.writeAtomic(live,restored);
+    // Both damaged originals are already archived above. A stale broken .bak
+    // would block avatar reference checks and leave the next cold start exposed.
+    try {
+      LibraryStore.writeAtomic(live + '.bak',restored);
+    } catch (_) {
+      // The primary has committed. The next normal save will retry the backup.
+      console.warn('书库已恢复，备用索引未能重建，将在下次保存时重试');
+    }
     return next;
   }
 
   private static readSnapshot(path: string): LibrarySnapshot | undefined {
+    if (!StorageIO.exists(path)) return undefined;
+    // Invalid JSON can fall back to a backup. A transient I/O error cannot
+    // establish corruption, so stop before replacing a potentially valid file.
+    const text = StorageIO.readText(path);
     try {
-      const data = JSON.parse(fs.readTextSync(path)) as LibrarySnapshot;
+      const data = JSON.parse(text) as LibrarySnapshot;
       if (!data || !Array.isArray(data.books) ||
         data.books.some((b: BookRecord): boolean => !b || typeof b.id !== 'string' || !b.id) ||
         (data.notes !== undefined && !Array.isArray(data.notes)) ||
@@ -348,24 +377,27 @@ export class LibraryStore {
       if (fs.readTextSync(temporary) !== content) throw new Error('写入不完整，请检查设备存储空间');
       if (keepBackup && fs.accessSync(path) && LibraryStore.readSnapshot(path) !== undefined) {
         const backup = path + '.bak';
-        fs.copyFileSync(path, backup + '.tmp');
+        StorageIO.copy(path, backup + '.tmp');
         if (!LibraryStore.readSnapshot(backup + '.tmp')) throw new Error('保存恢复副本失败');
         fs.renameSync(backup + '.tmp', backup);
       }
       fs.renameSync(temporary, path);
-    } finally {
-      if (fs.accessSync(temporary)) LibraryStore.deleteRecursively(temporary);
-      if (keepBackup && fs.accessSync(path + '.bak.tmp')) LibraryStore.deleteRecursively(path + '.bak.tmp');
+    } catch (e) {
+      // After a successful rename there are no staging files. A secondary
+      // cleanup error must never make a committed write look unsuccessful.
+      StorageIO.discardTemporary(temporary);
+      if (keepBackup) StorageIO.discardTemporary(path + '.bak.tmp');
+      throw StorageIO.failure('保存失败，请检查设备存储空间', e as Error);
     }
   }
 
   private static writeText(path: string, content: string): void {
-    const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-    try {
-      fs.writeSync(file.fd, content);
-      if (typeof fs.fsyncSync === 'function') fs.fsyncSync(file.fd);
-    } finally {
-      fs.closeSync(file);
-    }
+    const mode = fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC;
+    StorageIO.using<void>(path, mode, (file: fs.File): void => {
+      try {
+        fs.writeSync(file.fd, content);
+        if (typeof fs.fsyncSync === 'function') fs.fsyncSync(file.fd);
+      } catch (e) { throw StorageIO.failure('写入失败，请检查设备存储空间', e as Error); }
+    });
   }
 }

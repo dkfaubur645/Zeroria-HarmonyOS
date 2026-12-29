@@ -101,7 +101,7 @@ const kits = {
 
 const cache = new Map();
 function load(file) {
-  file = path.resolve(file.endsWith('.ets') ? file : `${file}.ets`);
+  file = path.resolve(/\.e?ts$/.test(file) ? file : file + (fs.existsSync(file + '.ets') ? '.ets' : '.ts'));
   if (cache.has(file)) return cache.get(file).exports;
   const mod = { exports: {} };
   cache.set(file, mod);

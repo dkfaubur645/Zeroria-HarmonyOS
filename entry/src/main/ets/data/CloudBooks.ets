@@ -10,6 +10,7 @@ import { CloudAnnotation, CloudCatalog, CloudContent, CloudData, CloudIssue, Clo
 import { CloudDav } from './CloudDav';
 import { DataCodec } from './DataCodec';
 import { LibraryStore } from './LibraryStore';
+import { StorageIO } from './StorageIO';
 import { OnlineBookExporter } from './OnlineBookExporter';
 import { TextAnchors } from './TextAnchors';
 import { SyncBook, WebDavSyncService } from './WebDavSyncService';
@@ -230,16 +231,22 @@ export class CloudBooks {
       } else {
         file = (await this.archive.createArchive(book)).path;
       }
-      const size = fs.statSync(file).size;
-      c.contentHash = (await hash.hash(file,'sha256')).toLowerCase();
-      data.size = size;
+      data.size = StorageIO.size(file);
+      try {
+        c.contentHash = (await hash.hash(file,'sha256')).toLowerCase();
+      } catch (e) {
+        throw StorageIO.failure('无法校验本机书籍，已停止上传',e as Error);
+      }
       CloudBooks.validate(book.syncId,data);
       if (legacyUpload) await legacyUpload(c.contentHash,file);
       else await this.transport.uploadArchive(c.contentHash,file);
       book.syncContentHash = c.contentHash;
       if (data.archive) book.cloudPages = undefined;
     } finally {
-      if (file && fs.accessSync(file)) fs.unlinkSync(file);
+      if (file) {
+        try { StorageIO.remove(file); }
+        catch (_) { console.warn('临时书籍压缩包清理失败'); }
+      }
     }
   }
 
@@ -440,7 +447,7 @@ export class CloudBooks {
       if (c.publicComic) {
         if (existing && !existing.subscription) throw new Error('书籍类型发生变化，请核对版本');
         CloudBooks.online(book,c,c.publicComic);
-      } else if (!existing || existing.syncContentHash !== c.contentHash || !fs.accessSync(existing.chapterFilePath)) {
+      } else if (!existing || existing.syncContentHash !== c.contentHash || !StorageIO.exists(existing.chapterFilePath)) {
         if (existing?.subscription) throw new Error('书籍类型发生变化，请核对版本');
         const file = this.context.cacheDir + '/' + LibraryStore.unique('cloud-book') + '.zip';
         try {

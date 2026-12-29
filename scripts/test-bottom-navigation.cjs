@@ -65,7 +65,7 @@ test('API 26 navigation uses native Tabs and uiMaterial with legacy HdsTabs only
   const navigation = source.split('private MainNavigationContents() {')[1].split('private ShelfPage() {')[0];
   assert.match(source, /import \{ HdsTabs, HdsTabsController, hdsMaterial \} from '@kit\.UIDesignKit'/);
   assert.match(navigation, /HdsTabs\(\{/);
-  assert.match(navigation, /if \(deviceInfo\.sdkApiVersion >= 26\) \{\s*Tabs\(\{/);
+  assert.match(navigation, /if \(deviceInfo\.apiAvailable\('26\.0\.0'\)\) \{\s*Tabs\(\{/);
   assert.match(navigation, /systemMaterial: this\.navigationGlass\.getMaterial\(\)/);
   assert.match(navigation, /smallBarWidth: 344, mediumBarWidth: 360, largeBarWidth: 440/);
   assert.match(navigation, /\} else \{[\s\S]*?HdsTabs\(\{/);

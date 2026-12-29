@@ -1,3 +1,4 @@
+import { UiFeedback } from '../data/UiFeedback';
 import { InkDialog } from './InkDialog';
 import { InkTheme } from '../data/InkTheme';
 import { common } from '@kit.AbilityKit';
@@ -31,9 +32,11 @@ export struct PlatformAccountsSheet {
         value: '全部切换',
         fontColor: $r('app.color.ui_text_error'),
         action: (): void => {
-          FanqieWeb.setEnabled(context, false);
+          const ui = this.getUIContext();
+          FanqieWeb.setEnabled(context, false).then((saved: boolean): void => {
+            UiFeedback.toast(ui, saved ? '已切换为仅用公开章节' : '本次已停用网页登录，设置未能保存，请在重启后确认');
+          });
           this.fanqieEnabled = false;
-          this.getUIContext().getPromptAction().showToast({ message: '已切换为仅用公开章节' });
           this.onDisabled();
           this.onClose();
         }

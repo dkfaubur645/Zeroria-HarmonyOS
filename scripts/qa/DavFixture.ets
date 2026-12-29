@@ -1,6 +1,7 @@
 import { ArchiveTransfer } from '../data/ArchiveTransfer';
 import { CloudAction, CloudSession, CloudView } from '../data/CloudSession';
 import { LibraryStore } from '../data/LibraryStore';
+import { StorageIO } from '../data/StorageIO';
 import { BookRecord, ChapterRecord } from '../model/Models';
 import { TextAnchors } from '../data/TextAnchors';
 import { common } from '@kit.AbilityKit';
@@ -45,15 +46,21 @@ export class DavFixture {
         const began = Date.now();
         ComicArchive.space(root, size*2*1048576);
         try {
-          const out = fs.openSync(file,fs.OpenMode.WRITE_ONLY|fs.OpenMode.CREATE|fs.OpenMode.TRUNC);
-          try {
+          const mode = fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE | fs.OpenMode.TRUNC;
+          StorageIO.using<void>(file, mode, (out: fs.File): void => {
             const data = new Uint8Array(1048576);
             for (let i=0;i<size;i++) {
               data.fill(i+size);
-              if (fs.writeSync(out.fd,data.buffer)!==data.length) throw new Error('short write');
+              try {
+                if (fs.writeSync(out.fd,data.buffer)!==data.length) throw new Error('short write');
+              } catch (e) { throw StorageIO.failure('测试文件写入失败', e as Error); }
             }
-          } finally { fs.closeSync(out); }
-          const digest = (await hash.hash(file,'sha256')).toLowerCase();
+          });
+          if (StorageIO.size(file) !== size * 1048576) throw new Error('测试文件大小异常');
+          let digest: string;
+          try {
+            digest = (await hash.hash(file,'sha256')).toLowerCase();
+          } catch (e) { throw StorageIO.failure('测试文件摘要计算失败', e as Error); }
           await client.publishArchive(digest,file);
           times.push(size + 'MiB=' + (Date.now()-began) + 'ms');
         } finally { LibraryStore.deleteRecursively(file); }
@@ -85,7 +92,7 @@ export class DavFixture {
         second.cancelTransfer();
         try { await attempt; } catch (_) { cancelled = true; }
         if (await client.fetchArchive(missing,file)) throw new Error('错误接收不存在的正文');
-        if (fs.readTextSync(file) !== 'truncated') throw new Error('临时文件覆盖了旧副本');
+        if (StorageIO.readText(file) !== 'truncated') throw new Error('临时文件覆盖了旧副本');
         recovered = await client.fetchArchive(digest,file);
       } finally { LibraryStore.deleteRecursively(file); }
       const kept = before.revision === LibraryStore.load(ctx).revision &&
@@ -173,11 +180,15 @@ export class DavFixture {
       return 'saved=' + rows.length + ' chapter=' + (saved.currentChapterIndex+1) + ' body=' +
         rows[1].content.includes('独立测试正文 247') + ' devices=' + ready.ledger.devices.size;
     }
-    if (name === 'davReturn') {
+    if (name === 'davReturn' || name === 'davStandalone') {
+      // A fresh loopback server needs no second device or personal WebDAV account.
+      if (name === 'davStandalone') await peer.run(new CloudAction('enable'));
       const snapshot = LibraryStore.load(ctx);
-      const first = snapshot.books.find((b: BookRecord): boolean => b.title === '测试小说 247');
-      if (!first) throw new Error('先接收 Android 书籍');
-      first.currentChapterIndex = 2;
+      if (name === 'davReturn') {
+        const first = snapshot.books.find((b: BookRecord): boolean => b.title === '测试小说 247');
+        if (!first) throw new Error('先接收 Android 书籍');
+        first.currentChapterIndex = 2;
+      }
       let second = snapshot.books.find((b: BookRecord): boolean => b.title === 'Harmony Roundtrip');
       if (!second) {
         second = new BookRecord();

@@ -8,7 +8,13 @@ export class CloudIdentity {
     const input = config.url.trim();
     if (!/^https?:\/\/[^/?#]+/i.test(input) || /[\u0000-\u0020\\?#]/.test(input) ||
       /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(input) || /%(?:2f|5c|00)/i.test(input)) throw new Error('请填写不含账号、查询或跳转参数的 WebDAV 目录地址');
-    const parsed = url.URL.parseURL(input);
+    let parsed: url.URL;
+    try {
+      parsed = url.URL.parseURL(input);
+    } catch (_) {
+      // Parser diagnostics may include credentials embedded in the original input.
+      throw new Error('无法解析 WebDAV 目录地址，请检查域名和端口');
+    }
     if (!parsed.host || parsed.username || parsed.password || !config.username.trim() ||
       /[:\r\n]/.test(config.username) || !config.password) throw new Error('请检查 WebDAV 地址、用户名和应用密码');
     return parsed.origin.toLowerCase() + parsed.pathname.replace(/\/+$/,'') + '/';

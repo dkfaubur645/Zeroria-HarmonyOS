@@ -1,3 +1,4 @@
+import { UiFeedback } from '../data/UiFeedback';
 import { InkDialog } from '../components/InkDialog';
 import { InkIcon } from '../components/InkIcon';
 import { InkTheme } from '../data/InkTheme';
@@ -116,18 +117,19 @@ export struct BrowserPane {
     await FanqieWeb.flushCookies();
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     if (!FanqieWeb.hasSessionCookie()) {
-      this.getUIContext().getPromptAction().showToast({ message: '未检测到番茄登录状态，请先在网页右上角完成登录' });
+      UiFeedback.toast(this.getUIContext(), '未检测到番茄登录状态，请先在网页右上角完成登录');
       return;
     }
-    FanqieWeb.setEnabled(context, true);
-    this.getUIContext().getPromptAction().showToast({ message: '已启用番茄网页登录，全局生效' });
+    const ui = this.getUIContext();
+    const saved = await FanqieWeb.setEnabled(context, true);
+    UiFeedback.toast(ui, saved ? '已启用番茄网页登录，全局生效' : '已在本次使用中启用番茄网页登录，设置未能保存');
     this.onExit();
   }
 
 
 
   private toast(text: string): void {
-    this.getUIContext().getPromptAction().showToast({ message: text });
+    UiFeedback.toast(this.getUIContext(), text);
   }
 
   private readVisits(): void {
@@ -302,9 +304,13 @@ export struct BrowserPane {
   }
 
   private loadAddress(): void {
-    const target = this.normalizeAddress(this.address);
-    this.address = target;
-    this.controller.loadUrl(target);
+    try {
+      const target = this.normalizeAddress(this.address);
+      this.controller.loadUrl(target);
+      this.address = target;
+    } catch (_) {
+      this.toast('网页未能打开，请检查网址后重试');
+    }
   }
 
   private safeCanGoBack(): boolean {
@@ -328,20 +334,23 @@ export struct BrowserPane {
     this.canGoForward = this.safeCanGoForward();
   }
 
-  private openExternal(url: string): void {
-    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    context.startAbility({ action: 'ohos.want.action.viewData', uri: url }).catch((): void => {
-      this.getUIContext().getPromptAction().showToast({ message: '无法打开这个链接' });
-    });
+  private async openExternal(url: string): Promise<void> {
+    const ui = this.getUIContext();
+    try {
+      const context = ui.getHostContext() as common.UIAbilityContext;
+      await context.startAbility({ action: 'ohos.want.action.viewData', uri: url });
+    } catch (_) {
+      UiFeedback.toast(ui, '无法打开这个链接');
+    }
   }
 
   private openOnlineReader(): void {
     if (!this.currentUrl.toLowerCase().startsWith('http://') &&
       !this.currentUrl.toLowerCase().startsWith('https://')) {
-      this.getUIContext().getPromptAction().showToast({ message: '当前页面不能进入在线阅读' });
+      UiFeedback.toast(this.getUIContext(), '当前页面不能进入在线阅读');
       return;
     }
-    this.getUIContext().getRouter().pushUrl({
+    UiFeedback.push(this.getUIContext(), {
       url: 'pages/OnlineReader',
       params: { initialUrl: this.currentUrl }
     });

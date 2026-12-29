@@ -1,3 +1,4 @@
+import { UiFeedback } from '../data/UiFeedback';
 import { InkDialog } from '../components/InkDialog';
 import { AvatarFiles } from '../data/AvatarFiles';
 import { AvatarCrop } from '../components/AvatarCrop';
@@ -132,6 +133,20 @@ struct Index {
   private names: string[] = ['跟随系统','墨灰','海蓝','靛紫','玫瑰','陶土']
   private tabs: string[] = ['shelf','discover','plaza','stats','home']
   private db?: preferences.Preferences
+  private readSetting(key: string, fallback: preferences.ValueType): preferences.ValueType {
+    try {
+      const value = this.db?.getSync(key, fallback);
+      return typeof value === typeof fallback && value !== undefined ? value : fallback;
+    } catch (_) {
+      // A missing or unreadable preference must not prevent the shelf from loading.
+      return fallback;
+    }
+  }
+
+  private saveSetting(key: string, value: preferences.ValueType): void {
+    UiFeedback.save(this.getUIContext(), this.db, key, value);
+  }
+
   @State private comics: boolean = false;
   @State private selecting: boolean = false;
   @State private selectedIds: string[] = [];
@@ -177,7 +192,7 @@ struct Index {
       this.snapshot = latest;
       this.comics = latest.activeShelf === 'comic';
       this.applySection();
-      this.getUIContext().getPromptAction().showToast({ message: '本次更改未保存，已刷新书库。' + String(e.message).slice(0,70) });
+      UiFeedback.toast(this.getUIContext(), '本次更改未保存，已刷新书库。' + String(e.message).slice(0,70));
       return false;
     }
   }
@@ -231,7 +246,7 @@ struct Index {
       this.selectedIds = all.every((id: string): boolean => this.selectedIds.includes(id)) ? [] : all;
     } else if (action === 'groups' || action === 'move') {
       if (action === 'move' && !this.selectedIds.length) {
-        this.getUIContext().getPromptAction().showToast({ message: '请先选择书籍' });
+        UiFeedback.toast(this.getUIContext(), '请先选择书籍');
         return;
       }
       this.movingGroup = action === 'move';
@@ -273,7 +288,7 @@ struct Index {
         });
         this.saveView();
       }
-    } catch (e) { this.getUIContext().getPromptAction().showToast({ message: ErrorText.from(e as BusinessError) }); }
+    } catch (e) { UiFeedback.toast(this.getUIContext(), ErrorText.from(e as BusinessError)); }
     this.shelfAction('end');
     this.reloadLibrary();
   }
@@ -289,7 +304,7 @@ struct Index {
       this.editingGroup = '';
       this.saveView();
       this.reloadLibrary();
-    } catch (e) { this.getUIContext().getPromptAction().showToast({ message: ErrorText.from(e as BusinessError) }); }
+    } catch (e) { UiFeedback.toast(this.getUIContext(), ErrorText.from(e as BusinessError)); }
   }
 
   private chooseGroup(id: string): void {
@@ -353,16 +368,16 @@ struct Index {
     if (!book) return;
     try {
       const result = await LocalFiles.exportBook(this.context(), book, type);
-      if (result) this.getUIContext().getPromptAction().showToast({ message: result });
-    } catch (err) { this.getUIContext().getPromptAction().showToast({ message: ErrorText.from(err as BusinessError) }); }
+      if (result) UiFeedback.toast(this.getUIContext(), result);
+    } catch (err) { UiFeedback.toast(this.getUIContext(), ErrorText.from(err as BusinessError)); }
   }
 
   private async relinkFile(): Promise<void> {
     try {
       await LocalFiles.relink(this.context(), this.selectedBookId);
       this.reloadLibrary();
-      this.getUIContext().getPromptAction().showToast({ message: '正文一致，已重新关联原文件' });
-    } catch (err) { this.getUIContext().getPromptAction().showToast({ message: ErrorText.from(err as BusinessError) }); }
+      UiFeedback.toast(this.getUIContext(), '正文一致，已重新关联原文件');
+    } catch (err) { UiFeedback.toast(this.getUIContext(), ErrorText.from(err as BusinessError)); }
   }
 
   private fileActions(): void {
@@ -410,10 +425,10 @@ struct Index {
             LocalFiles.split(this.context(), preview);
             this.reloadLibrary();
             this.closeUtility();
-          } catch (e) { this.getUIContext().getPromptAction().showToast({ message: ErrorText.from(e as BusinessError) }); }
+          } catch (e) { UiFeedback.toast(this.getUIContext(), ErrorText.from(e as BusinessError)); }
         } }
       });
-    } catch (e) { this.getUIContext().getPromptAction().showToast({ message: ErrorText.from(e as BusinessError) }); }
+    } catch (e) { UiFeedback.toast(this.getUIContext(), ErrorText.from(e as BusinessError)); }
   }
 
   @Builder
@@ -535,7 +550,7 @@ struct Index {
       LibraryStore.save(this.context(),latest);
       if (this.reloadLibrary()) this.openBook(b);
     } catch (e) {
-      this.getUIContext().getPromptAction().showToast({ message: ErrorText.from(e as BusinessError) });
+      UiFeedback.toast(this.getUIContext(), ErrorText.from(e as BusinessError));
     }
   }
 
@@ -616,8 +631,7 @@ struct Index {
     else if (action === 'duplicate') this.selectFilter('疑似重复');
     else if (action === 'resume') {
       this.hideResume = !this.hideResume;
-      this.db?.putSync('comicHideResume',this.hideResume);
-      this.db?.flush();
+      this.saveSetting('comicHideResume',this.hideResume);
     } else if (action.startsWith('comic:')) this.comicHub('',action.substring(6));
     else if (action.startsWith('columns:')) {
       const cols = Number(action.substring(8));
@@ -625,8 +639,7 @@ struct Index {
       this.section().grid = this.gridMode;
       if (this.gridMode) {
         this.comicColumns = cols;
-        this.db?.putSync('comicColumns',cols);
-        this.db?.flush();
+        this.saveSetting('comicColumns',cols);
       }
       this.saveView();
     } else if (action.startsWith('sort:')) {
@@ -649,7 +662,7 @@ struct Index {
       } catch (_) { return ''; }
     }
     if(book.coverPath && book.coverPath.startsWith(this.context().filesDir+'/')) return 'file://'+book.coverPath
-    return this.db?.getSync(coverKey(book.title,book.author),'') as string ?? ''
+    return this.readSetting(coverKey(book.title,book.author),'') as string ?? ''
   }
   private accent():ResourceColor { return InkTheme.accent(this.colorIndex); }
   @State private mainTab: string = 'shelf';
@@ -834,17 +847,16 @@ struct Index {
     try {
       const service=new OnlineBookService(this.context())
       for(const book of this.books){
-        if(!book.origin || !book.downloadComplete || Date.now()-(this.db?.getSync('checked.'+book.id,0) as number)<3600000)continue
+        if(!book.origin || !book.downloadComplete || Date.now()-(this.readSetting('checked.'+book.id,0) as number)<3600000)continue
         if(!this.appInForeground || this.page!=='shelf') break
         try{
           const n=await service.checkUpdate(book)
           if(this.libraryBlocked || this.onboardingVisible || this.utilityPage || !this.appInForeground || this.page!=='shelf' || !this.books.some((b:BookRecord)=>b.id===book.id))break
-          this.db?.putSync('checked.'+book.id,Date.now())
-          this.db?.flush()
+          this.saveSetting('checked.'+book.id,Date.now())
           if(n>0){
             this.offer=book
             this.countNew=n
-            this.always=this.db?.getSync('auto.'+book.id,false) as boolean
+            this.always=this.readSetting('auto.'+book.id,false) as boolean
             if(this.always)this.acceptOffer()
             else this.updatingOffer=true
             break
@@ -856,11 +868,10 @@ struct Index {
   private acceptOffer():void{
     if(!this.offer.origin)return
     if(OnlineDownloadManager.shared().start(this.context(),this.offer.origin,this.offer.fileType)){
-      this.db?.putSync('auto.'+this.offer.id,this.always)
-      this.db?.flush()
+      this.saveSetting('auto.'+this.offer.id,this.always)
       this.updatingOffer=false
-      this.getUIContext().getPromptAction().showToast({message:'已开始追加新章节'})
-    }else this.getUIContext().getPromptAction().showToast({message:'请等待当前下载完成'})
+      UiFeedback.toast(this.getUIContext(), '已开始追加新章节')
+    }else UiFeedback.toast(this.getUIContext(), '请等待当前下载完成')
   }
   aboutToDisappear():void { this.releaseClient.cancel();clearInterval(this.updateTimer); this.cloudVisible = false; this.stopAutoCloud();}
   @Builder
@@ -882,19 +893,24 @@ struct Index {
   }
   aboutToAppear(): void {
     this.updateTimer=setInterval(()=>{ this.checkBooks(); this.scheduleCloud(); },60000)
-    this.db = preferences.getPreferencesSync(this.context(),{name:'plaza'})
-    this.curl=this.db.getSync('curl',false) as boolean
+    try {
+      this.db = preferences.getPreferencesSync(this.context(),{name:'plaza'})
+    } catch (_) {
+      this.db = undefined;
+      UiFeedback.toast(this.getUIContext(), '无法读取设置，暂时使用默认值');
+    }
+    this.curl=this.readSetting('curl',false) as boolean
     this.fanqieWebEnabled = FanqieWeb.enabled(this.context());
-    this.colorIndex = this.db.getSync('theme',0) as number
-    this.readerVolume = this.db.getSync('readerVolume',false) as boolean
-    this.readerFollowSystem = this.db.getSync('readerFollowSystem',false) as boolean
-    this.clearedAt = this.db.getSync('recentClearedAt',0) as number
-    this.profileChecklist = this.db.getSync('showChecklist',true) as boolean
-    this.hideClassicHelp = this.db.getSync('hideClassicHelp',false) as boolean
-    this.hideResume = this.db.getSync('comicHideResume',false) as boolean
-    this.comicColumns = this.db.getSync('comicColumns',3) as number
+    this.colorIndex = this.readSetting('theme',0) as number
+    this.readerVolume = this.readSetting('readerVolume',false) as boolean
+    this.readerFollowSystem = this.readSetting('readerFollowSystem',false) as boolean
+    this.clearedAt = this.readSetting('recentClearedAt',0) as number
+    this.profileChecklist = this.readSetting('showChecklist',true) as boolean
+    this.hideClassicHelp = this.readSetting('hideClassicHelp',false) as boolean
+    this.hideResume = this.readSetting('comicHideResume',false) as boolean
+    this.comicColumns = this.readSetting('comicColumns',3) as number
     this.searchVisited = OnboardingManager.hasVisitedOnline(this.context())
-    this.syncingVisited = this.db.getSync('syncingVisited',false) as boolean
+    this.syncingVisited = this.readSetting('syncingVisited',false) as boolean
     AppStorage.setOrCreate<number>('readerTint',this.colorIndex)
     this.updateNavigationMaterial();
     this.startLibrary();
@@ -905,9 +921,9 @@ struct Index {
 
   private async checkWhenIdle(): Promise<void> {
     const db = this.db;
-    if (!db || !db.getSync('releaseAuto',false) || Date.now() - Number(db.getSync('releaseCheckedAt',0)) < 86400000) return;
-    db.putSync('releaseCheckedAt',Date.now());
     try {
+      if (!db || !db.getSync('releaseAuto',false) || Date.now() - Number(db.getSync('releaseCheckedAt',0)) < 86400000) return;
+      db.putSync('releaseCheckedAt',Date.now());
       await db.flush();
       const result = await this.releaseClient.check(InstalledBuild.read());
       if (!result.newer || result.version === db.getSync('releaseSkip','') || !db.getSync('releaseAuto',false) ||
@@ -915,7 +931,7 @@ struct Index {
         this.utilityPage || this.moreMenuVisible || this.importing) return;
       InkDialog.show(this.getUIContext(),{title:'发现鸿蒙新版 ' + result.version,message:result.help,buttons:[
         {value:'稍后',action:()=>{}},
-        {value:'忽略此版本',action:()=>{ db.putSync('releaseSkip',result.version); db.flush().catch(()=>{}); }},
+        {value:'忽略此版本',action:()=>{ this.saveSetting('releaseSkip',result.version); }},
         {value:'查看详情',action:()=>this.openUtility('versions')}
       ]});
     } catch (_) { /* Manual checks stay available offline. */ }
@@ -1034,8 +1050,8 @@ struct Index {
       this.finishReading();
       return;
     }
-    this.getUIContext().getPromptAction().showToast({ message: OnlineDownloadManager.shared().isDownloading(this.currentBookId) ?
-      '下一章还在下载，请稍候再翻页' : '后续章节尚未下载，请到在线搜书选择原书源和格式继续下载' });
+    UiFeedback.toast(this.getUIContext(), OnlineDownloadManager.shared().isDownloading(this.currentBookId) ?
+      '下一章还在下载，请稍候再翻页' : '后续章节尚未下载，请到在线搜书选择原书源和格式继续下载');
     this.onDownloadedChaptersChanged();
   }
 
@@ -1226,8 +1242,7 @@ struct Index {
     if (page === 'webdav') {
       this.revealPassword=false;this.localDavHelp=false;
       this.syncingVisited = true;
-      this.db?.putSync('syncingVisited',true);
-      this.db?.flush();
+      this.saveSetting('syncingVisited',true);
       try { this.loadWebDavConfig(); } catch (error) { this.webDavStatus = ErrorText.from(error as BusinessError); }
     }
     if (page === 'imports') this.imports = ImportLog.list(this.context());
@@ -1298,7 +1313,7 @@ struct Index {
   private async searchOnline(): Promise<void> {
     const keyword = this.onlineKeyword.trim();
     if (keyword.length === 0) {
-      this.getUIContext().getPromptAction().showToast({ message: '请输入书名或作者' });
+      UiFeedback.toast(this.getUIContext(), '请输入书名或作者');
       return;
     }
     this.onlineBusy = true;
@@ -1331,7 +1346,7 @@ struct Index {
       });
       this.reloadLibrary();
       this.onlineStatus = `《${book.title}》已下载到书架`;
-      this.getUIContext().getPromptAction().showToast({ message: '下载完成，书架已更新' });
+      UiFeedback.toast(this.getUIContext(), '下载完成，书架已更新');
     } catch (error) {
       this.onlineStatus = `下载失败：${ErrorText.from(error as BusinessError)}`;
     } finally {
@@ -1423,7 +1438,7 @@ struct Index {
           this.savedDav = true;
       this.selectedCloud = this.cloudChosen(config);
       this.webDavStatus = '配置已保存';
-      this.getUIContext().getPromptAction().showToast({ message: 'WebDAV 配置已保存' });
+      UiFeedback.toast(this.getUIContext(), 'WebDAV 配置已保存');
     } catch (error) {
       this.webDavStatus = `保存失败：${ErrorText.from(error as BusinessError)}`;
     }
@@ -1494,7 +1509,7 @@ struct Index {
         this.webDavProgress = percent;
       });
       this.reloadLibrary();
-      this.getUIContext().getPromptAction().showToast({ message: 'WebDAV 同步完成' });
+      UiFeedback.toast(this.getUIContext(), 'WebDAV 同步完成');
     } catch (error) {
       this.webDavStatus = `同步失败：${ErrorText.from(error as BusinessError)}`;
     } finally {
@@ -1505,7 +1520,7 @@ struct Index {
   private saveProfile(): void {
     const name = this.profileNameDraft.trim();
     if (name.length === 0 || name.length > 12) {
-      this.getUIContext().getPromptAction().showToast({ message: '昵称长度应为 1 到 12 个字符' });
+      UiFeedback.toast(this.getUIContext(), '昵称长度应为 1 到 12 个字符');
       return;
     }
     this.snapshot.userName = name;
@@ -1606,8 +1621,8 @@ struct Index {
     if (!this.comics) this.snapshot.bookshelfSortMode = this.sortMode;
     this.saveView();
     this.applySection();
-    this.getUIContext().getPromptAction().showToast({ message: this.sortMode === 0 ? '按最近阅读排序' :
-      (this.sortMode === 1 ? '按书名排序' : '按阅读进度排序') });
+    UiFeedback.toast(this.getUIContext(), this.sortMode === 0 ? '按最近阅读排序' :
+      (this.sortMode === 1 ? '按书名排序' : '按阅读进度排序'));
     this.toggleMoreMenu();
   }
 
@@ -1622,11 +1637,11 @@ struct Index {
   private openBrowser(): void {
     this.moreMenuVisible = false;
     this.moreMenuProgress = 0;
-    this.getUIContext().getRouter().pushUrl({ url: 'pages/Browser' });
+    UiFeedback.push(this.getUIContext(), { url: 'pages/Browser' });
   }
 
   private openFanqieLogin(): void {
-    this.getUIContext().getRouter().pushUrl({
+    UiFeedback.push(this.getUIContext(), {
       url: 'pages/Browser',
       params: { initialUrl: FanqieWeb.HOME, fanqieLogin: true }
     });
@@ -1675,17 +1690,15 @@ struct Index {
 
   private clearOnlineChapterCache(): void {
     if (OnlineDownloadManager.shared().isRunning()) {
-      this.getUIContext().getPromptAction().showToast({ message: '当前有下载任务进行中，请等待完成或取消后再清理' });
+      UiFeedback.toast(this.getUIContext(), '当前有下载任务进行中，请等待完成或取消后再清理');
       return;
     }
     const cache = new OnlineChapterCache(this.context());
     const cleared = cache.clear();
     this.refreshCacheSummary();
-    this.getUIContext().getPromptAction().showToast({
-      message: cleared.entries > 0 ?
+    UiFeedback.toast(this.getUIContext(), cleared.entries > 0 ?
         `已清理 ${cleared.entries} 个在线章节缓存（${this.formatBytes(cleared.bytes)}）` :
-        '在线章节缓存已是空的'
-    });
+        '在线章节缓存已是空的');
   }
 
   private clearTemporaryCache(): void {
@@ -1705,9 +1718,7 @@ struct Index {
       // Ignore locked system files.
     }
     this.refreshCacheSummary();
-    this.getUIContext().getPromptAction().showToast({
-      message: freed > 0 ? `已清理临时缓存（${this.formatBytes(freed)}）` : '没有可清理的临时缓存'
-    });
+    UiFeedback.toast(this.getUIContext(), freed > 0 ? `已清理临时缓存（${this.formatBytes(freed)}）` : '没有可清理的临时缓存');
   }
 
   private formatBytes(bytes: number): string {
@@ -1740,7 +1751,12 @@ struct Index {
   }
 
   private hasAvatar(): boolean {
-    return this.snapshot.avatarPath.length > 0 && fs.accessSync(this.snapshot.avatarPath);
+    try {
+      return this.snapshot.avatarPath.length > 0 && fs.accessSync(this.snapshot.avatarPath);
+    } catch (_) {
+      // Keep the saved path intact when the file is temporarily unavailable.
+      return false;
+    }
   }
 
   @State private avatarDraft: string = '';
@@ -1761,15 +1777,15 @@ struct Index {
       this.snapshot.avatarUpdatedAt = Date.now();
       if (!this.saveView()) return;
       this.closeUtility();
-      this.getUIContext().getPromptAction().showToast({message:'头像已更新'});
-    } catch (_) { this.getUIContext().getPromptAction().showToast({message:'保存头像失败'}); }
+      UiFeedback.toast(this.getUIContext(), '头像已更新');
+    } catch (_) { UiFeedback.toast(this.getUIContext(), '保存头像失败'); }
   }
 
   private oldPortraits(): void {
     try {
       const paths = AvatarFiles.unused(this.context());
       if (!paths.length) {
-        this.getUIContext().getPromptAction().showToast({message:'没有可清理的旧头像'});
+        UiFeedback.toast(this.getUIContext(), '没有可清理的旧头像');
         return;
       }
       InkDialog.show(this.getUIContext(),{title:'清理 ' + paths.length + ' 张旧头像？',
@@ -1777,10 +1793,10 @@ struct Index {
         primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'清理',action:()=>{
           try {
             const count = AvatarFiles.clear(this.context(),paths);
-            this.getUIContext().getPromptAction().showToast({message:'已清理 ' + count + ' 张旧头像'});
-          } catch (_) { this.getUIContext().getPromptAction().showToast({message:'无法确认引用状态，请检查恢复点'}); }
+            UiFeedback.toast(this.getUIContext(), '已清理 ' + count + ' 张旧头像');
+          } catch (_) { UiFeedback.toast(this.getUIContext(), '无法确认引用状态，请检查恢复点'); }
         }}});
-    } catch (_) { this.getUIContext().getPromptAction().showToast({message:'无法确认引用状态，请检查恢复点'}); }
+    } catch (_) { UiFeedback.toast(this.getUIContext(), '无法确认引用状态，请检查恢复点'); }
   }
 
   private async pickAvatar(): Promise<void> {
@@ -1811,13 +1827,13 @@ struct Index {
       const stat = fs.statSync(targetPath);
       if (stat.size <= 0 || stat.size > 16 * 1024 * 1024) {
         LibraryStore.deleteRecursively(targetPath);
-        this.getUIContext().getPromptAction().showToast({ message: '头像图片无效或超过 16 MB' });
+        UiFeedback.toast(this.getUIContext(), '头像图片无效或超过 16 MB');
         return;
       }
       this.avatarDraft = targetPath;
       this.openUtility('cropAvatar');
     } catch (error) {
-      this.getUIContext().getPromptAction().showToast({ message: `选择头像失败：${ErrorText.from(error as BusinessError)}` });
+      UiFeedback.toast(this.getUIContext(), `选择头像失败：${ErrorText.from(error as BusinessError)}`);
     }
   }
 
@@ -1828,9 +1844,16 @@ struct Index {
   private lesson: boolean = false;
 
   private openLesson(step: OnboardingStepInfo): void {
-    const bytes = this.context().resourceManager.getRawFileContentSync('classics.json');
-    const data = (JSON.parse(DataCodec.json(bytes,65536)) as Record<string,string>[])[0];
-    if (data?.title !== '赤壁赋' || !data.body) throw new Error('内置教程未找到');
+    let data: Record<string,string>;
+    try {
+      const bytes = this.context().resourceManager.getRawFileContentSync('classics.json');
+      data = (JSON.parse(DataCodec.json(bytes,65536)) as Record<string,string>[])[0];
+      if (data?.title !== '赤壁赋' || !data.body) throw new Error('内置教程未找到');
+    } catch (_) {
+      this.onboardingVisible = false;
+      UiFeedback.toast(this.getUIContext(), '暂时无法打开阅读示例，可在「我的」重新学习');
+      return;
+    }
     this.stopAutoCloud();
     this.lesson = true;
     this.utilityPage = '';
@@ -1965,7 +1988,7 @@ struct Index {
         if (start) { this.openLesson(start); return; }
       }
       this.closeUtility();
-      this.getUIContext().getPromptAction().showToast({message: topic === 'comic' ? '再次打开漫画时显示阅读引导' : '再次打开文字书时显示阅读引导'});
+      UiFeedback.toast(this.getUIContext(), topic === 'comic' ? '再次打开漫画时显示阅读引导' : '再次打开文字书时显示阅读引导');
       return;
     }
     if (topic === 'intro') {
@@ -1979,7 +2002,7 @@ struct Index {
     this.snapshot.avatarHash = '';
     this.snapshot.avatarUpdatedAt = Date.now();
     if (!this.saveView()) return;
-    this.getUIContext().getPromptAction().showToast({ message: '已恢复默认头像' });
+    UiFeedback.toast(this.getUIContext(), '已恢复默认头像');
   }
 
   private toggleGridMode(): void {
@@ -2101,8 +2124,7 @@ struct Index {
     if (key === 'theme') { this.readerThemeMode = value; return; }
     if (key === 'curl') {
       this.curl = value === 1;
-      this.db?.putSync('curl',this.curl);
-      this.db?.flush();
+      this.saveSetting('curl',this.curl);
       return;
     }
     if (key === 'split') {
@@ -2187,14 +2209,16 @@ struct Index {
       primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'清空',action:()=>{
         try {
           if (history) {
-            this.clearedAt = Date.now();
-            this.db?.putSync('recentClearedAt',this.clearedAt);
-            this.db?.flush();
+            const cutoff = Date.now();
+            UiFeedback.save(this.getUIContext(),this.db,'recentClearedAt',cutoff,'记录未能清空，请重试')
+              .then((ok: boolean): void => {
+                if (ok) this.clearedAt = Math.max(this.clearedAt,cutoff);
+              });
           } else {
             ImportLog.save(this.context(),[]);
             this.imports = [];
           }
-        } catch (_) { this.getUIContext().getPromptAction().showToast({message:'记录未能清空'}); }
+        } catch (_) { UiFeedback.toast(this.getUIContext(), '记录未能清空'); }
       }}
     });
   }
@@ -2267,18 +2291,18 @@ struct Index {
       this.reloadLibrary();
       if (result.books.length && ShelfService.comic(result.books[0]) !== this.comics) this.setShelf(ShelfService.comic(result.books[0]));
       if (result.books.length > 0) {
-        this.getUIContext().getPromptAction().showToast({ message: `已导入 ${result.books.length} 本书` });
+        UiFeedback.toast(this.getUIContext(), `已导入 ${result.books.length} 本书`);
       }
       if (result.updatedCount > 0) {
-        this.getUIContext().getPromptAction().showToast({ message: `已更新 ${result.updatedCount} 本重复书籍` });
+        UiFeedback.toast(this.getUIContext(), `已更新 ${result.updatedCount} 本重复书籍`);
       }
       if (result.errors.length > 0) {
-        this.getUIContext().getPromptAction().showToast({ message: result.errors[0] });
+        UiFeedback.toast(this.getUIContext(), result.errors[0]);
       }
     } catch (error) {
       const message = ErrorText.from(error as BusinessError);
       if (message.indexOf('cancel') < 0 && message.indexOf('Cancel') < 0) {
-        this.getUIContext().getPromptAction().showToast({ message: `导入失败：${message}` });
+        UiFeedback.toast(this.getUIContext(), `导入失败：${message}`);
       }
     } finally {
       this.importing = false;
@@ -2288,19 +2312,19 @@ struct Index {
 
   private comicHub(key: string = '',route: string = ''): void {
     this.getUIContext().getRouter().pushUrl({url:'pages/ComicHub',params:{key:key,route:route}})
-      .catch(() => { this.getUIContext().getPromptAction().showToast({ message:'漫画页面打开失败，请重试' }); });
+      .catch(() => { UiFeedback.toast(this.getUIContext(), '漫画页面打开失败，请重试'); });
   }
 
   private openBook(book: BookRecord): void {
     this.stopAutoCloud();
     if (book.fileType === 'remote-manga') {
       if (book.subscription && book.stableSource) this.comicHub(book.stableSource);
-      else this.getUIContext().getPromptAction().showToast({message:'请在漫画源管理中重新连接原来源'});
+      else UiFeedback.toast(this.getUIContext(), '请在漫画源管理中重新连接原来源');
       return;
     }
     const loaded = LibraryStore.loadChapters(book);
     if (loaded.length === 0) {
-      this.getUIContext().getPromptAction().showToast({ message: '没有可读取的章节' });
+      UiFeedback.toast(this.getUIContext(), '没有可读取的章节');
       return;
     }
     this.pagedTextControllers.clear();
@@ -2770,7 +2794,7 @@ struct Index {
     this.snapshot.notes.push(note);
     if (!this.saveAndRefresh()) return;
     this.closeReaderSelection();
-    this.getUIContext().getPromptAction().showToast({ message: '已添加标记' });
+    UiFeedback.toast(this.getUIContext(), '已添加标记');
   }
 
   private deleteReaderMarks(): void {
@@ -2791,7 +2815,7 @@ struct Index {
     });
     if (!this.saveAndRefresh()) return;
     this.closeReaderSelection();
-    this.getUIContext().getPromptAction().showToast({ message: '已删除标记' });
+    UiFeedback.toast(this.getUIContext(), '已删除标记');
   }
 
   private async copyReaderSelection(): Promise<void> {
@@ -2802,9 +2826,9 @@ struct Index {
     try {
       const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
       await pasteboard.getSystemPasteboard().setData(data);
-      this.getUIContext().getPromptAction().showToast({ message: '已复制选中文本' });
+      UiFeedback.toast(this.getUIContext(), '已复制选中文本');
     } catch (error) {
-      this.getUIContext().getPromptAction().showToast({ message: `复制失败：${ErrorText.from(error as BusinessError)}` });
+      UiFeedback.toast(this.getUIContext(), `复制失败：${ErrorText.from(error as BusinessError)}`);
     }
     this.closeReaderSelection();
   }
@@ -3174,11 +3198,11 @@ struct Index {
       return;
     }
     if (title.length > 80 || category.length > 20) {
-      this.getUIContext().getPromptAction().showToast({ message: '书名最多 80 字，分类最多 20 字' });
+      UiFeedback.toast(this.getUIContext(), '书名最多 80 字，分类最多 20 字');
       return;
     }
     if (category === '全部' || category === '正在阅读' || category === '已读完') {
-      this.getUIContext().getPromptAction().showToast({ message: '该分类名为系统筛选项，请更换名称' });
+      UiFeedback.toast(this.getUIContext(), '该分类名为系统筛选项，请更换名称');
       return;
     }
     book.title = title;
@@ -3192,7 +3216,7 @@ struct Index {
 
   private toggleFinished(book: BookRecord): void {
     if (!book.finishedAt && !ReaderNotes.complete(book)) {
-      this.getUIContext().getPromptAction().showToast({message:'请在下载完成后标记读完'});
+      UiFeedback.toast(this.getUIContext(), '请在下载完成后标记读完');
       return;
     }
     book.finishedAt = book.finishedAt > 0 ? 0 : Date.now();
@@ -3205,11 +3229,11 @@ struct Index {
   private async exportBackup(): Promise<void> {
     try {
       const summary = await BackupService.exportBackup(this.context(),LibraryStore.load(this.context()));
-      this.getUIContext().getPromptAction().showToast({ message: summary });
+      UiFeedback.toast(this.getUIContext(), summary);
     } catch (error) {
       const message = ErrorText.from(error as BusinessError);
       if (message.indexOf('cancel') < 0 && message.indexOf('Cancel') < 0) {
-        this.getUIContext().getPromptAction().showToast({ message: `备份失败：${message}` });
+        UiFeedback.toast(this.getUIContext(), `备份失败：${message}`);
       }
     }
   }
@@ -3235,7 +3259,7 @@ struct Index {
     } catch (error) {
       const message = ErrorText.from(error as BusinessError);
       if (message.indexOf('cancel') < 0 && message.indexOf('Cancel') < 0) {
-        this.getUIContext().getPromptAction().showToast({ message: `恢复失败：${message}` });
+        UiFeedback.toast(this.getUIContext(), `恢复失败：${message}`);
       }
     }
   }
@@ -3245,8 +3269,8 @@ struct Index {
       try {
         const count = BackupService.restore(this.context(), plan, mode, settings);
         this.reloadLibrary();
-        this.getUIContext().getPromptAction().showToast({ message: '已恢复 ' + count + ' 本书' });
-      } catch (error) { this.getUIContext().getPromptAction().showToast({ message: ErrorText.from(error as BusinessError) }); }
+        UiFeedback.toast(this.getUIContext(), '已恢复 ' + count + ' 本书');
+      } catch (error) { UiFeedback.toast(this.getUIContext(), ErrorText.from(error as BusinessError)); }
     };
     InkDialog.show(this.getUIContext(),{
       title: mode === 'replace' ? '确认替换匹配的书籍' : '选择恢复范围',
@@ -3260,7 +3284,7 @@ struct Index {
   private recovery(): void {
     const names = LibraryStore.history(this.context());
     if (!names.length) {
-      this.getUIContext().getPromptAction().showToast({ message: '尚无恢复点' });
+      UiFeedback.toast(this.getUIContext(), '尚无恢复点');
       return;
     }
     this.getUIContext().showTextPickerDialog({
@@ -3278,7 +3302,7 @@ struct Index {
               if (OnlineDownloadManager.shared().isRunning()) throw new Error('请先暂停下载');
               LibraryStore.recover(this.context(), name);
               this.reloadLibrary();
-            } catch (error) { this.getUIContext().getPromptAction().showToast({ message: ErrorText.from(error as BusinessError) }); }
+            } catch (error) { UiFeedback.toast(this.getUIContext(), ErrorText.from(error as BusinessError)); }
           } }
         });
       }
@@ -3475,7 +3499,7 @@ struct Index {
           this.applySection();
           } catch (error) {
             this.reloadLibrary();
-            this.getUIContext().getPromptAction().showToast({ message: ErrorText.from(error as BusinessError) });
+            UiFeedback.toast(this.getUIContext(), ErrorText.from(error as BusinessError));
           }
         }
       }
@@ -3547,7 +3571,7 @@ struct Index {
       note.selectedText = this.noteSelectedText.length > 0 ? this.noteSelectedText : paragraphs[this.noteParagraphIndex];
       const parent = this.notesAt(this.noteParagraphIndex).find((t):boolean => t.id === this.replyId);
       if (this.replyId && !parent) {
-        this.getUIContext().getPromptAction().showToast({message:'原评论已变化，请重新打开'});
+        UiFeedback.toast(this.getUIContext(), '原评论已变化，请重新打开');
         return;
       }
       if (parent && !parent.syncId) parent.syncId = LibraryStore.unique('note');
@@ -3729,7 +3753,7 @@ struct Index {
         Row(){
           Text('初次见面').fontSize(18).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary')).layoutWeight(1)
           InkTool({symbol:8,label:'关闭',plain:true,run:()=>{
-            this.hideClassicHelp=true;this.db?.putSync('hideClassicHelp',true);this.db?.flush()
+            this.hideClassicHelp=true;this.saveSetting('hideClassicHelp',true)
           }})
         }.width('100%').padding({left:17,right:8})
         InkRow({symbol:6,label:'本机导入 · TXT / EPUB',compact:true,run:()=>this.importBooks()})
@@ -4096,7 +4120,7 @@ struct Index {
 
   @Builder
   private MainNavigation() {
-    if (deviceInfo.sdkApiVersion >= 26) {
+    if (deviceInfo.apiAvailable('26.0.0')) {
       Tabs({
         barPosition: BarPosition.End,
         index: this.tabs.indexOf(this.mainTab),
@@ -4249,7 +4273,7 @@ struct Index {
             Row(){
               Text('入门清单').fontSize(16).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_text_primary')).layoutWeight(1)
               Text('关闭').fontSize(14).fontColor(this.accent()).height(48).onClick(()=>{
-                this.profileChecklist=false;this.db?.putSync('showChecklist',false);this.db?.flush()
+                this.profileChecklist=false;this.saveSetting('showChecklist',false)
               })
             }.width('100%')
             this.checkLine(this.snapshot.books.length>0,'添加第一本书')
@@ -4301,7 +4325,7 @@ struct Index {
         InkRow({symbol:29,label:'界面颜色',detail:this.names[this.colorIndex],run:()=>this.openUtility('palette')})
         InkRow({symbol:34,label:'阅读主题跟随系统',detail:this.readerFollowSystem ? '已开启' : '已关闭',run:()=>{
           this.readerFollowSystem=!this.readerFollowSystem
-          this.db?.putSync('readerFollowSystem',this.readerFollowSystem);this.db?.flush()
+          this.saveSetting('readerFollowSystem',this.readerFollowSystem)
         }})
         InkRow({symbol:17,label:'下载正文',detail:'去广告与简繁转换',run:()=>this.openUtility('novelOptions')})
         InkRow({symbol:26,label:'小说书源更新',detail:'检查更新与管理书源规则',run:()=>this.openUtility('sources')})
@@ -4326,7 +4350,7 @@ struct Index {
           }.layoutWeight(1).onClick(()=>{
             this.colorIndex=row*3+i
             AppStorage.setOrCreate<number>('readerTint',this.colorIndex)
-            this.db?.putSync('theme',this.colorIndex);this.db?.flush()
+            this.saveSetting('theme',this.colorIndex)
             this.closeUtility()
           })
         })
@@ -5025,7 +5049,7 @@ struct Index {
                     Button('清缓存').height(34).fontSize(13).onClick((): void => {
                       const amount = new ComicStorage(this.context()).clear(row.source);
                       this.refreshCacheSummary();
-                      this.getUIContext().getPromptAction().showToast({ message:'已清理 ' + this.formatBytes(amount) + '，离线文件仍保留' });
+                      UiFeedback.toast(this.getUIContext(), '已清理 ' + this.formatBytes(amount) + '，离线文件仍保留');
                     })
                   }
                 }.width('100%')
@@ -5077,7 +5101,7 @@ struct Index {
           OpenSourcePanel({
             tint: this.accent(),
             onOpenUrl: (url: string): void => {
-              this.getUIContext().getRouter().pushUrl({ url: 'pages/Browser', params: { initialUrl: url } });
+              UiFeedback.push(this.getUIContext(), { url: 'pages/Browser', params: { initialUrl: url } });
             },
             onClose: (): void => this.closeUtility()
           })
@@ -5529,7 +5553,7 @@ struct Index {
     if (!book) return;
     book.favorite = !book.favorite;
     if (!this.saveView()) return;
-    this.getUIContext().getPromptAction().showToast({ message:book.favorite ? '已加入收藏' : '已取消收藏' });
+    UiFeedback.toast(this.getUIContext(), book.favorite ? '已加入收藏' : '已取消收藏');
     if (this.page !== 'reader') this.reloadLibrary();
   }
 

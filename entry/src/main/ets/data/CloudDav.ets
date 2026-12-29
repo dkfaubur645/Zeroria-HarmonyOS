@@ -13,8 +13,14 @@ const MB = 1024 * 1024;
 export class DavListing {
   static names(xml: string, directory: string): string[] {
     if (/<!(?:DOCTYPE|ENTITY|\[CDATA\[)/i.test(xml)) throw new Error('WebDAV 目录含未允许的 XML 声明');
-    const base = url.URL.parseURL(directory);
-    const prefix = decodeURIComponent(base.pathname);
+    let base: url.URL;
+    let prefix: string;
+    try {
+      base = url.URL.parseURL(directory);
+      prefix = decodeURIComponent(base.pathname);
+    } catch (_) {
+      throw new Error('无法解析 WebDAV 目录地址或路径编码');
+    }
     const ids = new Set<string>();
     const stack: string[] = [];
     const tokens = /<([^>]+)>/g;
@@ -111,6 +117,31 @@ export class CloudDav {
     if (!this.writable) throw new Error('当前为只读预览，请先在本机启用云端书架');
   }
 
+  private readChecks(index: string): Record<string,string> {
+    // A missing index is normal at first use. An unreadable one cannot safely
+    // be discarded because it pins previously accepted events to their bytes.
+    try {
+      if (!fs.accessSync(index)) return {};
+      const checks = JSON.parse(fs.readTextSync(index)) as Record<string,string>;
+      if (!checks || typeof checks !== 'object' || Array.isArray(checks) ||
+        Object.keys(checks).some((id: string): boolean => !CloudLedger.UUID.test(id) ||
+          typeof checks[id] !== 'string' || !/^[a-f0-9]{64}$/.test(checks[id]))) {
+        throw new Error('同步索引格式无效');
+      }
+      return checks;
+    } catch (_) {
+      throw new Error('本机同步索引损坏或无法读取，已停止同步并保留原记录');
+    }
+  }
+
+  private readCachedEvent(path: string): Uint8Array | undefined {
+    try {
+      return fs.accessSync(path) ? DataCodec.encode(fs.readTextSync(path)) : undefined;
+    } catch (_) {
+      throw new Error('无法读取本机同步记录，请检查存储空间后重试');
+    }
+  }
+
   async open(write: boolean = false,initialize: boolean = true): Promise<CloudLedger> {
     this.writable = false;
     this.quota = new EventQuota();
@@ -131,8 +162,7 @@ export class CloudDav {
       DavListing.names(DataCodec.text(response.data),this.client.urlFor(EVENTS));
     const listed = new Set<string>(names);
     const index = this.cache + '/digests.json';
-    const known: Record<string,string> = {};
-    this.checks = fs.accessSync(index) ? JSON.parse(fs.readTextSync(index)) as Record<string,string> : known;
+    this.checks = this.readChecks(index);
     for (const id of Object.keys(this.checks)) {
       if (!listed.has(id)) throw new Error('云端缺少已有记录，请确认地址与服务器状态。未覆盖本机书库');
     }
@@ -140,14 +170,14 @@ export class CloudDav {
     for (const id of names) {
       this.check();
       const path = this.cache + '/' + id;
-      const hit = this.checks[id] && fs.accessSync(path);
-      const bytes = hit ? DataCodec.encode(fs.readTextSync(path)) : await this.bounded(EVENTS + id + '.json',8 * MB);
+      const cached = this.checks[id] ? this.readCachedEvent(path) : undefined;
+      const bytes = cached ?? await this.bounded(EVENTS + id + '.json',8 * MB);
       if (!bytes) throw new Error('部分事件暂时无法下载，请刷新后重试');
       const hash = DataCodec.hash(bytes);
       if (this.checks[id] && this.checks[id] !== hash) throw new Error('同步记录校验失败，已停止同步');
       const event = CloudLedger.read(id,bytes);
       this.quota.include(bytes,event);
-      if (!hit) LibraryStore.writeAtomic(path,DataCodec.text(bytes));
+      if (!cached) LibraryStore.writeAtomic(path,DataCodec.text(bytes));
       this.checks[id] = hash;
       events.push(event);
     }

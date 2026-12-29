@@ -1,3 +1,4 @@
+import { StorageIO } from '../data/StorageIO';
 import { ImportLine, ImportLog } from '../data/ImportLog';
 import { ComicArchive } from './ComicArchive';
 import { common } from '@kit.AbilityKit';
@@ -136,27 +137,39 @@ export class BookImporter {
     const directory = LibraryStore.generation(context, book.id);
     const chapterPath = directory + '/chapters.json';
     const originalPath = `${directory}/original.${extension}`;
-    fs.copyFileSync(importedPath, originalPath);
-    const targetMediaDir = `${directory}/media`;
-    if (sourceMediaDir.length > 0 && fs.accessSync(sourceMediaDir)) {
-      LibraryStore.deleteRecursively(targetMediaDir);
-      LibraryStore.ensureDirectory(targetMediaDir);
-      const files = fs.listFileSync(sourceMediaDir);
-      for (let i = 0; i < files.length; i++) {
-        fs.copyFileSync(`${sourceMediaDir}/${files[i]}`, `${targetMediaDir}/${files[i]}`);
-      }
-      parsed.chapters.forEach((chapter): void => {
-        if (chapter.content.startsWith(`image:${sourceMediaDir}/`)) {
-          chapter.content = `image:${targetMediaDir}/${chapter.content.substring(`image:${sourceMediaDir}/`.length)}`;
+    let cover = book.coverPath;
+    try {
+      StorageIO.copy(importedPath, originalPath);
+      const targetMediaDir = `${directory}/media`;
+      if (sourceMediaDir.length > 0 && StorageIO.exists(sourceMediaDir)) {
+        LibraryStore.ensureDirectory(targetMediaDir);
+        const files = StorageIO.list(sourceMediaDir);
+        for (let i = 0; i < files.length; i++) {
+          StorageIO.copy(`${sourceMediaDir}/${files[i]}`, `${targetMediaDir}/${files[i]}`);
         }
-      });
-      if (parsed.coverPath.startsWith(`${sourceMediaDir}/`)) {
-        book.coverPath = `${targetMediaDir}/${parsed.coverPath.substring(`${sourceMediaDir}/`.length)}`;
+        parsed.chapters.forEach((chapter): void => {
+          if (chapter.content.startsWith(`image:${sourceMediaDir}/`)) {
+            chapter.content = `image:${targetMediaDir}/${chapter.content.substring(`image:${sourceMediaDir}/`.length)}`;
+          }
+          if (chapter.images) {
+            chapter.images = chapter.images.map((image: string): string =>
+              image.startsWith(sourceMediaDir + '/') ? targetMediaDir + image.substring(sourceMediaDir.length) : image);
+          }
+        });
+        if (parsed.coverPath.startsWith(`${sourceMediaDir}/`)) {
+          cover = `${targetMediaDir}/${parsed.coverPath.substring(`${sourceMediaDir}/`.length)}`;
+        }
+      } else if (parsed.coverPath.length > 0) {
+        cover = parsed.coverPath;
       }
-    } else if (parsed.coverPath.length > 0) {
-      book.coverPath = parsed.coverPath;
+      LibraryStore.saveChapters(chapterPath, parsed.chapters);
+    } catch (e) {
+      // This generation is not live yet. Never publish a partial replacement
+      // or mutate the old cover if writing the chapter index failed.
+      LibraryStore.deleteRecursively(directory);
+      throw StorageIO.failure('替换失败，已保留原书', e as Error);
     }
-    LibraryStore.saveChapters(chapterPath, parsed.chapters);
+    book.coverPath = cover;
     const now = Date.now();
     book.title = parsed.title;
     book.author = parsed.author;
@@ -182,36 +195,29 @@ export class BookImporter {
   static copyPickedFile(uri: string, destination: string): void {
     // Picker returns an authorized URI rather than an application sandbox path.
     // Open the URI first and copy by file descriptors so cloud/file-provider URIs work too.
-    const source = fs.openSync(uri, fs.OpenMode.READ_ONLY);
-    try {
+    StorageIO.using<void>(uri, fs.OpenMode.READ_ONLY, (source: fs.File): void => {
       const size = fs.statSync(source.fd).size;
       if (size > ComicArchive.MAX_TOTAL) throw new Error('原文件超过 512 MiB');
       ComicArchive.space(destination.substring(0,destination.lastIndexOf('/')),size);
-      const target = fs.openSync(destination,
-        fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-      try {
-        fs.copyFileSync(source.fd, target.fd);
-        if (size > 0 && fs.statSync(target.fd).size !== size) throw new Error('原文件未完整复制');
-      } finally {
-        fs.closeSync(target);
-      }
-    } finally {
-      fs.closeSync(source);
-    }
+      const mode = fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC;
+      StorageIO.using<void>(destination, mode, (target: fs.File): void => {
+        try {
+          fs.copyFileSync(source.fd, target.fd);
+          if (size > 0 && fs.statSync(target.fd).size !== size) throw new Error('原文件未完整复制');
+        } catch (e) { throw StorageIO.failure('原文件复制失败，请检查存储空间', e as Error); }
+      });
+    });
   }
 
   static decodeTextFile(path: string): string {
-    const stat = fs.statSync(path);
-    if (stat.size === 0 || stat.size > 64 * 1024 * 1024) throw new Error('TXT 文件为空或大于 64 MiB');
-    const buffer = new ArrayBuffer(stat.size);
-    const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
-    let readLength = 0;
-    try {
-      readLength = fs.readSync(file.fd, buffer);
-    } finally {
-      fs.closeSync(file);
-    }
-    if (readLength !== stat.size) throw new Error('TXT 文件读取不完整');
+    const size = StorageIO.size(path);
+    if (size === 0 || size > 64 * 1024 * 1024) throw new Error('TXT 文件为空或大于 64 MiB');
+    const buffer = new ArrayBuffer(size);
+    const readLength = StorageIO.using<number>(path, fs.OpenMode.READ_ONLY, (file: fs.File): number => {
+      try { return fs.readSync(file.fd, buffer); }
+      catch (e) { throw StorageIO.failure('TXT 文件读取失败', e as Error); }
+    });
+    if (readLength !== size) throw new Error('TXT 文件读取不完整');
     const bytes = new Uint8Array(buffer, 0, readLength);
     const utf8 = util.TextDecoder.create('utf-8').decodeToString(bytes);
     const replacementCount = BookImporter.countReplacementCharacters(utf8);

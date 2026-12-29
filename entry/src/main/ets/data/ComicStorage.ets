@@ -1,3 +1,4 @@
+import { StorageIO } from './StorageIO';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { ComicArchive } from '../parser/ComicArchive';
@@ -45,10 +46,17 @@ export class ComicStorage {
 
   find(source: string, key: string, offline: boolean = false): string {
     const path = this.file(source,key,offline);
-    if (!fs.accessSync(path)) return '';
-    const stat = fs.lstatSync(path);
-    if (!stat.isFile() || stat.size <= 16 || stat.size > ComicArchive.MAX_PAGE) return '';
-    return path;
+    try {
+      if (!fs.accessSync(path)) return '';
+      const stat = fs.lstatSync(path);
+      if (!stat.isFile() || stat.size <= 16 || stat.size > ComicArchive.MAX_PAGE) return '';
+      return path;
+    } catch (e) {
+      // Evicted cache entries can be downloaded again. Never replace an
+      // explicit offline copy just because its metadata couldn't be read.
+      if (offline) throw StorageIO.failure('无法读取离线漫画', e as Error);
+      return '';
+    }
   }
 
   async put(source: string,key: string,data: Uint8Array,offline: boolean = false): Promise<string> {
@@ -59,18 +67,19 @@ export class ComicStorage {
     ComicArchive.space(dir,data.length);
     const temp = file + '.' + LibraryStore.unique('temporary');
     try {
-      const f = fs.openSync(temp,fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
-      try {
+      const mode = fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE | fs.OpenMode.TRUNC;
+      StorageIO.using<void>(temp, mode, (f: fs.File): void => {
         const b = data.buffer.slice(data.byteOffset,data.byteOffset+data.length);
         if (fs.writeSync(f.fd,b) !== data.length) throw new Error('图片保存不完整');
         fs.fsyncSync(f.fd);
-      } finally { fs.closeSync(f); }
+      });
       await ComicArchive.dimensions(temp);
       fs.renameSync(temp,file);
       if (!offline) this.prune(file,data.length);
       return file;
-    } finally {
-      if (fs.accessSync(temp)) fs.unlinkSync(temp);
+    } catch (e) {
+      StorageIO.discardTemporary(temp);
+      throw StorageIO.failure('漫画图片写入失败，请检查存储空间', e as Error);
     }
   }
 
@@ -143,12 +152,12 @@ export class ComicStorage {
   clear(source: string): number {
     const path = this.directory(source,false);
     const before = ComicStorage.sum(path);
-    if (fs.accessSync(path)) LibraryStore.deleteRecursively(path);
+    if (StorageIO.exists(path)) LibraryStore.deleteRecursively(path);
     return Math.max(0,before-ComicStorage.sum(path));
   }
 
   removeSaved(source: string,key: string): void {
     const path = this.file(source,key,true);
-    if (fs.accessSync(path)) fs.unlinkSync(path);
+    StorageIO.remove(path);
   }
 }

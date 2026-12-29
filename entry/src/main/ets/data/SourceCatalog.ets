@@ -1,3 +1,4 @@
+import { StorageIO } from './StorageIO';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
@@ -69,7 +70,8 @@ export class SourceCatalog {
   }
 
   private resource(path: string): string {
-    return DataCodec.text(this.context.resourceManager.getRawFileContentSync(path));
+    try { return DataCodec.text(this.context.resourceManager.getRawFileContentSync(path)); }
+    catch (e) { throw StorageIO.failure('无法读取内置书源资源，请检查应用完整性', e as Error); }
   }
 
   private verify(r: Receipt): SignedIndex {
@@ -100,11 +102,13 @@ export class SourceCatalog {
 
   private read(): Selection {
     const path = this.dir + '/current.json';
-    if (!fs.accessSync(path) && !fs.accessSync(path + '.previous')) return new Selection();
+    if (!StorageIO.exists(path) && !StorageIO.exists(path + '.previous')) return new Selection();
     for (const name of [path,path + '.previous']) {
+      if (!StorageIO.exists(name) || StorageIO.size(name) > 56 * 1024 * 1024) continue;
+      // Only a failed validation warrants restoring a previous generation.
+      const text = StorageIO.readText(name);
       try {
-        if (!fs.accessSync(name) || fs.statSync(name).size > 56 * 1024 * 1024) continue;
-        const data = JSON.parse(fs.readTextSync(name)) as Selection;
+        const data = JSON.parse(text) as Selection;
         if (!SourceProtocol.integer(data.revision, 0) || !Array.isArray(data.active) ||
           !Array.isArray(data.previous) || data.active.length > 128 || data.previous.length > 128 ||
           typeof data.canUndo !== 'boolean' || (data.active.length && !data.accepted.index) ||
@@ -129,11 +133,17 @@ export class SourceCatalog {
     s.revision++;
     const text = JSON.stringify(s);
     LibraryStore.writeAtomic(stage, text);
-    if (fs.accessSync(path)) {
-      fs.copyFileSync(path,path + '.previous.tmp');
-      fs.renameSync(path + '.previous.tmp',path + '.previous');
+    try {
+      if (fs.accessSync(path)) {
+        StorageIO.copy(path,path + '.previous.tmp');
+        fs.renameSync(path + '.previous.tmp',path + '.previous');
+      }
+      fs.renameSync(stage,path);
+    } catch (e) {
+      StorageIO.discardTemporary(stage);
+      StorageIO.discardTemporary(path + '.previous.tmp');
+      throw StorageIO.failure('书源规则保存失败，原规则仍有效', e as Error);
     }
-    fs.renameSync(stage,path);
     SourceCatalog.generation++;
     AppStorage.setOrCreate<number>('sourceCatalogRevision', SourceCatalog.generation);
   }

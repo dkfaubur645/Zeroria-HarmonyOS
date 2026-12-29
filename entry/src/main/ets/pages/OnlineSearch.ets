@@ -1,3 +1,4 @@
+import { UiFeedback } from '../data/UiFeedback';
 import { InkDialog } from '../components/InkDialog';
 import { TrialSession } from '../data/TrialSession';
 import { NovelDownloads, discoverySheet } from '../components/NovelDownloads';
@@ -85,9 +86,15 @@ export struct OnlineSearch {
     this.localReading = new NovelReading(context);
     this.recent = this.localReading.recent();
     this.service = new OnlineBookService(context);
-    this.db=preferences.getPreferencesSync(context,{name:'discovery'})
-    this.history=this.db.getSync('history',[]) as string[]
-    this.format = this.db.getSync('format','txt') === 'epub' ? 'epub' : 'txt';
+    try {
+      this.db = preferences.getPreferencesSync(context, { name: 'discovery' });
+      this.history = this.db.getSync('history', []) as string[];
+      this.format = this.db.getSync('format', 'txt') === 'epub' ? 'epub' : 'txt';
+    } catch (_) {
+      // Do not overwrite unreadable search history with an empty session.
+      this.db = undefined;
+      UiFeedback.toast(this.getUIContext(), '搜索设置读取失败，本次搜索记录仅保留在当前页面');
+    }
     this.loadSources().then(()=>this.consume())
   }
 
@@ -115,8 +122,7 @@ export struct OnlineSearch {
     this.sources = await this.service.getSources()
     const fanqieInfo = this.sources.find((s: OnlineSourceInfo): boolean => s.id === 'fanqie');
     this.toggleSource('fanqie', fanqieInfo?.searchable ?? true)
-    this.db?.putSync('selection',this.selectedSourceIds)
-    this.db?.flush()
+    UiFeedback.save(this.getUIContext(), this.db, 'selection', this.selectedSourceIds);
     if (this.pick && this.candidate.sourceId === 'fanqie' && this.candidate.url.length > 0) {
       this.preview(this.candidate)
     }
@@ -154,12 +160,12 @@ export struct OnlineSearch {
     if (this.busy) return;
     const value = this.query.trim();
     if (value.length === 0) {
-      this.getUIContext().getPromptAction().showToast({ message: this.mode === 'keyword' ? '请输入书名或作者' : '请输入书籍详情页网址' });
+      UiFeedback.toast(this.getUIContext(), this.mode === 'keyword' ? '请输入书名或作者' : '请输入书籍详情页网址');
       return;
     }
     this.mode=(/^https?:\/\//i.test(value) || /^[0-9]{10,22}$/.test(value))?'url':'keyword'
     if (this.mode==='keyword' && !this.scopeFanqie && this.selectedSourceIds.length === 0) {
-      this.getUIContext().getPromptAction().showToast({ message: '请至少选择一个书源' });
+      UiFeedback.toast(this.getUIContext(), '请至少选择一个书源');
       return;
     }
     if (this.mode === 'url') {
@@ -167,13 +173,12 @@ export struct OnlineSearch {
         const result = await this.service!.resultForUrl(value, this.sources.filter((s:OnlineSourceInfo)=>s.enabled).map((s:OnlineSourceInfo)=>s.id));
         this.preview(result);
       } catch (error) {
-        this.getUIContext().getPromptAction().showToast({message:String(error)});
+        UiFeedback.toast(this.getUIContext(), String(error));
       }
       return;
     }
     this.history=[value].concat(this.history.filter((v:string)=>v!==value)).slice(0,12)
-    this.db?.putSync('history',this.history)
-    this.db?.flush()
+    UiFeedback.save(this.getUIContext(), this.db, 'history', this.history, '本次搜索记录未能保存');
     this.searched=true
     try { this.searchScroll.scrollEdge(Edge.Top); } catch (_) { /* Pending tab mount. */ }
     this.busy = true;
@@ -225,7 +230,7 @@ export struct OnlineSearch {
   @State private showAccounts:boolean=false
   private previewToken?:OnlineDownloadCancelToken
   private openFanqieLogin(): void {
-    this.getUIContext().getRouter().pushUrl({
+    UiFeedback.push(this.getUIContext(), {
       url: 'pages/Browser',
       params: { initialUrl: FanqieWeb.HOME, fanqieLogin: true }
     });
@@ -274,7 +279,7 @@ export struct OnlineSearch {
       await this.getUIContext().getRouter().pushUrl({ url: 'pages/OnlineReader', params: { trialId: trial.offer() } });
     } catch (_) {
       TrialSession.take(trial.key);
-      this.getUIContext().getPromptAction().showToast({ message: '试读未能打开，请重新选择章节' });
+      UiFeedback.toast(this.getUIContext(), '试读未能打开，请重新选择章节');
     } finally { this.openingTrial = false; }
   }
 
@@ -298,13 +303,37 @@ export struct OnlineSearch {
         primaryButton: { value: '取消', action: (): void => {} },
         secondaryButton: { value: '清空', action: (): void => {
           try { this.localReading?.clear(); this.recent = []; }
-          catch (_) { this.getUIContext().getPromptAction().showToast({message:'未能清空，请稍后重试'}); }
+          catch (_) { UiFeedback.toast(this.getUIContext(), '未能清空，请稍后重试'); }
         } }
       });
     } else {
-      this.history = [];
-      this.db?.deleteSync('history');
-      this.db?.flush();
+      this.clearSearchHistory();
+    }
+  }
+
+  private async clearSearchHistory(): Promise<void> {
+    const db = this.db;
+    const ui = this.getUIContext();
+    const previous = this.history.slice();
+    this.history = [];
+    if (!db) {
+      UiFeedback.toast(ui, '已清空本页记录，无法确认本机记录是否已清空');
+      return;
+    }
+    try {
+      db.deleteSync('history');
+      await db.flush();
+    } catch (_) {
+      // A new search may already have replaced the deleted history during flush.
+      if (!this.history.length) {
+        this.history = previous;
+        try {
+          if (!db.hasSync('history')) db.putSync('history', previous);
+        } catch (_) {
+          console.warn('Cannot restore cached search history');
+        }
+      }
+      UiFeedback.toast(ui, '未能清空本机搜索记录，请稍后重试');
     }
   }
 
@@ -488,11 +517,11 @@ export struct OnlineSearch {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     const started = OnlineDownloadManager.shared().start(context, result, this.format);
     if (!started) {
-      this.getUIContext().getPromptAction().showToast({ message: '已有一本书正在下载，请稍候' });
+      UiFeedback.toast(this.getUIContext(), '已有一本书正在下载，请稍候');
       return;
     }
     this.selectedGroupIndex = -1;
-    this.getUIContext().getPromptAction().showToast({ message: '已开始后台下载，可返回书架继续使用应用' });
+    UiFeedback.toast(this.getUIContext(), '已开始后台下载，可返回书架继续使用应用');
   }
 
   private selectAllSearchable(): void {
@@ -502,7 +531,7 @@ export struct OnlineSearch {
 
   private openBrowser(initialUrl: string = ''): void {
     this.sourceSheet = false;
-    this.getUIContext().getRouter().pushUrl({
+    UiFeedback.push(this.getUIContext(), {
       url: 'pages/Browser', params: { initialUrl: initialUrl || this.query.trim() }
     });
   }
@@ -525,8 +554,7 @@ export struct OnlineSearch {
   }
 
   private sourcesClosed(): void {
-    this.db?.putSync('selection',this.selectedSourceIds);
-    this.db?.flush();
+    UiFeedback.save(this.getUIContext(), this.db, 'selection', this.selectedSourceIds);
     if (this.openRulesAfterDismiss) {
       this.openRulesAfterDismiss = false;
       this.onRules();
@@ -543,8 +571,7 @@ export struct OnlineSearch {
       .animation({ duration: 160, curve: Curve.EaseOut })
       .onClick((): void => {
         this.format = value;
-        this.db?.putSync('format', value);
-        this.db?.flush();
+        UiFeedback.save(this.getUIContext(), this.db, 'format', value);
       })
   }
 
@@ -719,7 +746,7 @@ export struct OnlineSearch {
     }.padding(0).borderRadius(15).height(48).backgroundColor($r('app.color.ui_surface'))
       .border({ width: 0.65, color: $r('app.color.ui_border'), radius: 15 })
       .accessibilityText(label).onClick(() => {
-        if (symbol === 2) this.getUIContext().getRouter().pushUrl({ url: 'pages/ComicHub' });
+        if (symbol === 2) UiFeedback.push(this.getUIContext(), { url: 'pages/ComicHub' });
         else this.openBrowser();
       })
   }

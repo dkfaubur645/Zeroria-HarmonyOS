@@ -1,3 +1,4 @@
+import { StorageIO } from '../data/StorageIO';
 import { ArchiveGuard } from './ArchiveGuard';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { zlib } from '@kit.BasicServicesKit';
@@ -24,11 +25,12 @@ export class EpubParser {
     mediaDir: string = ''): Promise<ParsedBook> {
     LibraryStore.deleteRecursively(extractDir);
     LibraryStore.ensureDirectory(extractDir);
-    ArchiveGuard.check(epubPath);
-    await zlib.decompressFile(epubPath, extractDir);
-
     try {
+      ArchiveGuard.check(epubPath);
+      await zlib.decompressFile(epubPath, extractDir);
       return EpubParser.parseExtractedDirectory(extractDir, fallbackTitle, mediaDir);
+    } catch (e) {
+      throw StorageIO.failure('EPUB 解压或读取失败，请检查原文件及剩余空间', e as Error);
     } finally {
       LibraryStore.deleteRecursively(extractDir);
     }
@@ -36,14 +38,14 @@ export class EpubParser {
 
   static parseExtractedDirectory(extractDir: string, fallbackTitle: string,
     mediaDir: string = ''): ParsedBook {
-    const container = fs.readTextSync(`${extractDir}/META-INF/container.xml`);
+    const container = StorageIO.readText(`${extractDir}/META-INF/container.xml`);
     const rootFile = EpubParser.firstAttribute(container, 'rootfile', 'full-path');
     if (rootFile.length === 0) {
       throw new Error('EPUB 缺少 OPF 路径');
     }
 
     const opfPath = EpubParser.normalizePath(rootFile);
-    const opf = fs.readTextSync(`${extractDir}/${opfPath}`);
+    const opf = StorageIO.readText(`${extractDir}/${opfPath}`);
     const basePath = EpubParser.parentPath(opfPath);
     const manifest = EpubParser.readManifest(opf);
     const tocTitles = EpubParser.readTocTitles(extractDir, basePath, manifest);
@@ -217,7 +219,7 @@ export class EpubParser {
       const candidate = candidates[i];
       const joined = candidate.startsWith('/') ? candidate : `${base}${candidate}`;
       const normalized = EpubParser.normalizeStrictPath(joined);
-      if (normalized.length > 0 && fs.accessSync(`${extractDir}/${normalized}`)) {
+      if (normalized.length > 0 && StorageIO.exists(`${extractDir}/${normalized}`)) {
         return normalized;
       }
     }

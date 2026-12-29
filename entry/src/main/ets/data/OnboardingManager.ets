@@ -145,17 +145,36 @@ export class OnboardingManager {
     }
   }
 
+  private static read(db: preferences.Preferences | undefined, key: string, initial: preferences.ValueType,
+    fallback: preferences.ValueType): preferences.ValueType {
+    if (!db) return fallback;
+    try {
+      return db.getSync(key, initial);
+    } catch (_) {
+      console.warn('Cannot read tutorial state, using session values');
+      return fallback;
+    }
+  }
+
+  private static async flush(db: preferences.Preferences): Promise<void> {
+    try {
+      await db.flush();
+    } catch (_) {
+      console.warn('Cannot persist tutorial progress, keeping session values');
+    }
+  }
+
   static findStep(id: string): OnboardingStepInfo | undefined {
     return OnboardingManager.STEPS.find((item: OnboardingStepInfo): boolean => item.id === id);
   }
 
   private static savedStep(context?: common.UIAbilityContext): OnboardingStepInfo | undefined {
     const db = OnboardingManager.openPrefs(context);
-    const version = db !== undefined ? (db.getSync(OnboardingManager.VERSION_KEY, 0) as number) : OnboardingManager.memoryVersion;
+    const version = OnboardingManager.read(db, OnboardingManager.VERSION_KEY, 0, OnboardingManager.memoryVersion) as number;
     if (version < OnboardingManager.VERSION) {
       return OnboardingManager.STEPS[0];
     }
-    const cursor = db !== undefined ? (db.getSync(OnboardingManager.CURSOR_KEY, '') as string) : OnboardingManager.memoryCursor;
+    const cursor = OnboardingManager.read(db, OnboardingManager.CURSOR_KEY, '', OnboardingManager.memoryCursor) as string;
     if (cursor.length === 0) {
       return undefined;
     }
@@ -164,14 +183,17 @@ export class OnboardingManager {
 
   private static isDeferred(context?: common.UIAbilityContext): boolean {
     const db = OnboardingManager.openPrefs(context);
-    return db !== undefined ? (db.getSync(OnboardingManager.DEFERRED_KEY, false) as boolean) : OnboardingManager.memoryDeferred;
+    return OnboardingManager.read(db, OnboardingManager.DEFERRED_KEY, false, OnboardingManager.memoryDeferred) as boolean;
   }
 
   // A reader step must only appear over a real text book. A pre-v2 installation
   // with an existing library needs the changes guide, not a repeat of the basics.
   static resume(context: common.UIAbilityContext,existing: boolean): OnboardingStepInfo | undefined {
     const db = OnboardingManager.openPrefs(context);
-    const version = db ? db.getSync(OnboardingManager.VERSION_KEY,0) as number : OnboardingManager.memoryVersion;
+    // Skip migration when the old cursor cannot be read. Never overwrite it with a default.
+    if (!db) return undefined;
+    const version = OnboardingManager.read(db, OnboardingManager.VERSION_KEY, 0, -1) as number;
+    if (version < 0) return undefined;
     if (version < OnboardingManager.VERSION && (existing || version > 0)) {
       OnboardingManager.skip(context);
       return undefined;
@@ -209,9 +231,9 @@ export class OnboardingManager {
         db.putSync(OnboardingManager.VERSION_KEY, OnboardingManager.VERSION);
         db.putSync(OnboardingManager.CURSOR_KEY, stepId);
         db.putSync(OnboardingManager.DEFERRED_KEY, deferred);
-        db.flush();
+        OnboardingManager.flush(db);
       } catch (_) {
-        // Keep in-memory state consistent.
+        console.warn('Cannot save tutorial progress, keeping session values');
       }
     }
   }
@@ -264,16 +286,17 @@ export class OnboardingManager {
     if (db !== undefined) {
       try {
         db.putSync(OnboardingManager.READER_OPENED_KEY, true);
-        db.flush();
-      } catch (_) {}
+        OnboardingManager.flush(db);
+      } catch (_) {
+        console.warn('Cannot save tutorial visit, keeping session values');
+      }
     }
   }
 
   static hasOpenedReader(context?: common.UIAbilityContext): boolean {
     const db = OnboardingManager.openPrefs(context);
-    return db !== undefined ?
-      (db.getSync(OnboardingManager.READER_OPENED_KEY, false) as boolean) :
-      OnboardingManager.memoryReaderOpened;
+    return OnboardingManager.read(db, OnboardingManager.READER_OPENED_KEY, false,
+      OnboardingManager.memoryReaderOpened) as boolean;
   }
 
   static markOnlineVisited(context?: common.UIAbilityContext): void {
@@ -282,15 +305,16 @@ export class OnboardingManager {
     if (db !== undefined) {
       try {
         db.putSync(OnboardingManager.ONLINE_VISITED_KEY, true);
-        db.flush();
-      } catch (_) {}
+        OnboardingManager.flush(db);
+      } catch (_) {
+        console.warn('Cannot save tutorial visit, keeping session values');
+      }
     }
   }
 
   static hasVisitedOnline(context?: common.UIAbilityContext): boolean {
     const db = OnboardingManager.openPrefs(context);
-    return db !== undefined ?
-      (db.getSync(OnboardingManager.ONLINE_VISITED_KEY, false) as boolean) :
-      OnboardingManager.memoryOnlineVisited;
+    return OnboardingManager.read(db, OnboardingManager.ONLINE_VISITED_KEY, false,
+      OnboardingManager.memoryOnlineVisited) as boolean;
   }
 }

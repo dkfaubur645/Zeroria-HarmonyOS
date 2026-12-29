@@ -1,3 +1,4 @@
+import { StorageIO } from './StorageIO';
 import { fileIo as fs, hash } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { LibraryStore } from './LibraryStore';
@@ -79,14 +80,20 @@ export class OnlineChapterCache {
     metadata.identity = identity;
     metadata.updatedAt = Date.now();
     LibraryStore.writeAtomic(`${path}.txt`, content);
-    metadata.sha256 = await hash.hash(`${path}.txt`, 'sha256');
+    try {
+      metadata.sha256 = await hash.hash(path + '.txt', 'sha256');
+    } catch (e) {
+      // Do not publish a receipt or delete another writer's verified one.
+      // read() accepts a hit only when the digest matches the current bytes.
+      throw StorageIO.failure('章节缓存校验失败，请检查存储空间', e as Error);
+    }
     LibraryStore.writeAtomic(`${path}.json`, JSON.stringify(metadata));
   }
 
   prune(): void {
     const files = new Array<CacheFile>();
     let size = 0;
-    fs.listFileSync(this.root).filter((name: string): boolean => name.endsWith('.txt'))
+    StorageIO.list(this.root).filter((name: string): boolean => name.endsWith('.txt'))
       .forEach((name: string): void => {
         const file = new CacheFile();
         file.path = `${this.root}/${name}`;

@@ -1,3 +1,4 @@
+import { UiFeedback } from '../data/UiFeedback';
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { HarmonyReleases, InstalledBuild, ReleaseStatus } from '../data/HarmonyReleases';
@@ -17,15 +18,18 @@ export struct VersionPanel {
 
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    this.db = preferences.getPreferencesSync(context,{name:'plaza'});
-    this.automatic = this.db.getSync('releaseAuto',false) as boolean;
-    this.ignored = this.db.getSync('releaseSkip','') as string;
+    try {
+      this.db = preferences.getPreferencesSync(context, { name: 'plaza' });
+      this.automatic = this.db.getSync('releaseAuto', false) as boolean;
+      this.ignored = this.db.getSync('releaseSkip', '') as string;
+    } catch (_) {
+      UiFeedback.toast(this.getUIContext(), '未能读取更新设置，仍可手动检查更新');
+    }
   }
 
   private skip(version: string): void {
     this.ignored = version;
-    this.db?.putSync('releaseSkip',version);
-    this.db?.flush().catch(() => {});
+    UiFeedback.save(this.getUIContext(), this.db, 'releaseSkip', version);
   }
 
   aboutToDisappear(): void { this.generation++; this.client.cancel(); }
@@ -49,12 +53,15 @@ export struct VersionPanel {
     } finally { if (token === this.generation) this.busy = false; }
   }
 
-  private open(): void {
+  private async open(): Promise<void> {
     const uri = this.status?.link || HarmonyReleases.REPOSITORY;
-    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    context.startAbility({action:'ohos.want.action.viewData',uri:uri}).catch((): void => {
-      this.getUIContext().getPromptAction().showToast({message:'无法打开发布页，请检查系统浏览器'});
-    });
+    const ui = this.getUIContext();
+    try {
+      const context = ui.getHostContext() as common.UIAbilityContext;
+      await context.startAbility({ action: 'ohos.want.action.viewData', uri: uri });
+    } catch (_) {
+      UiFeedback.toast(ui, '无法打开发布页，请检查系统浏览器');
+    }
   }
 
   @Builder
@@ -77,8 +84,7 @@ export struct VersionPanel {
           Toggle({type:ToggleType.Switch,isOn:this.automatic}).selectedColor(this.tint)
             .accessibilityText('启动时检查更新').onChange((on:boolean) => {
               this.automatic = on;
-              this.db?.putSync('releaseAuto',on);
-              this.db?.flush().catch(() => {});
+              UiFeedback.save(this.getUIContext(), this.db, 'releaseAuto', on);
             })
         }.width('100%').height(48)
         this.paragraph('开启后每天最多向 GitHub 查询一次鸿蒙正式版。不会发送书架、账号或设备签名，也不会自动下载。')

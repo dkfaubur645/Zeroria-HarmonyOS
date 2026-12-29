@@ -1,5 +1,5 @@
 import { util } from '@kit.ArkTS';
-import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { CryptoServices } from './CryptoServices';
 
 /** Strict byte boundaries shared by the source catalogue and WebDAV events. */
 export class DataCodec {
@@ -20,12 +20,21 @@ export class DataCodec {
   }
 
   static hash(bytes: Uint8Array): string {
-    const md = cryptoFramework.createMd('SHA256');
-    if (bytes.length) md.updateSync({ data: bytes });
-    const digest = md.digestSync().data;
-    let hex = '';
-    for (let i = 0; i < digest.length; i++) hex += digest[i].toString(16).padStart(2, '0');
-    return hex;
+    const provider = CryptoServices.digest();
+    if (provider) {
+      try {
+        const md = provider.createMd('SHA256');
+        if (bytes.length) md.updateSync({ data: bytes });
+        const digest = md.digestSync().data;
+        if (digest.length !== 32) throw new Error('摘要长度异常');
+        let hex = '';
+        for (let i = 0; i < digest.length; i++) hex += digest[i].toString(16).padStart(2, '0');
+        return hex;
+      } catch (_) {
+        throw new Error('无法计算 SHA-256 摘要，已停止校验');
+      }
+    }
+    throw new Error('当前设备不支持摘要校验');
   }
 
   static digest(input: string): string {
@@ -69,10 +78,15 @@ export class DataCodec {
       const b64 = new util.Base64Helper();
       const der = b64.decodeSync(pem.replace(/-----[A-Z ]+-----|\s/g, ''));
       if (DataCodec.hash(der) !== '6fce7816d7dca46a05983a71086edc9d7a111a8933f33f11762966fae54ce99b') return false;
-      const key = cryptoFramework.createAsyKeyGenerator('RSA3072').convertKeySync({ data: der }, null).pubKey;
-      const verifier = cryptoFramework.createVerify('RSA3072|PKCS1|SHA256');
-      verifier.initSync(key);
-      return verifier.verifySync({ data: bytes }, { data: b64.decodeSync(signature.trim()) });
+      const provider = CryptoServices.signature();
+      if (provider) {
+        const pair = provider.createAsyKeyGenerator('RSA3072').convertKeySync({ data: der }, null);
+        if (!pair.pubKey) return false;
+        const verifier = provider.createVerify('RSA3072|PKCS1|SHA256');
+        verifier.initSync(pair.pubKey);
+        return verifier.verifySync({ data: bytes }, { data: b64.decodeSync(signature.trim()) });
+      }
+      return false;
     } catch (_) { return false; }
   }
 }

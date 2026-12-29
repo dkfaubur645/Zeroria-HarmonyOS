@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { fileIo as fs } from '@kit.CoreFileKit';
+import { StorageIO } from './StorageIO';
 import { connection } from '@kit.NetworkKit';
 import { BookRecord, LibrarySnapshot, WebDavConfig } from '../model/Models';
 import { CloudDav } from './CloudDav';
@@ -123,8 +123,14 @@ export class CloudSession {
     this.stateFile = '';
     if (!this.me) return;
     this.stateFile = this.dir + '/' + this.me + '.json';
-    if (fs.accessSync(this.stateFile)) {
-      const state = JSON.parse(fs.readTextSync(this.stateFile)) as CloudState;
+    if (StorageIO.exists(this.stateFile)) {
+      const text = StorageIO.readText(this.stateFile);
+      let state: CloudState;
+      try {
+        state = JSON.parse(text) as CloudState;
+      } catch (_) {
+        throw new Error('本机同步记录损坏，已保留原队列。请先检查恢复点');
+      }
       if (!state || !Array.isArray(state.queued) || !state.bookBase || !state.extras || !state.conflicts) throw new Error('本机同步记录不完整，请先检查恢复点');
       this.state = state;
     }
@@ -256,9 +262,15 @@ export class CloudSession {
     const event = this.dav.ledger.event(this.me,kind,target,data);
     const path = this.dir + '/' + this.me + '.pending';
     // Retry only the same intent, preserving the original ID and bytes.
-    if (fs.accessSync(path)) {
-      const bytes = fs.readTextSync(path);
-      const pending = JSON.parse(bytes) as CloudEvent;
+    if (StorageIO.exists(path)) {
+      const bytes = StorageIO.readText(path);
+      let pending: CloudEvent;
+      try {
+        pending = JSON.parse(bytes) as CloudEvent;
+        if (!pending || !CloudLedger.UUID.test(pending.id)) throw new Error('待发记录编号无效');
+      } catch (_) {
+        throw new Error('本机待发记录损坏，已保留原文件并停止同步');
+      }
       const previous = this.dav.ledger.events.find((e: CloudEvent): boolean => e.id === pending.id);
       if (previous && JSON.stringify(previous) !== JSON.stringify(pending)) throw new Error('之前的同步事件与远端不符');
       if (!previous && pending.device === this.me && pending.kind === kind && pending.target === target &&
@@ -267,13 +279,13 @@ export class CloudSession {
         CloudLedger.digest(pending.annotationBase) === CloudLedger.digest(event.annotationBase) &&
         !['trash','restore','revert'].includes(kind)) {
         await this.dav.append(pending,bytes);
-        fs.unlinkSync(path);
+        StorageIO.remove(path);
         return;
       }
     }
     LibraryStore.writeAtomic(path,JSON.stringify(event));
     await this.dav.append(event);
-    fs.unlinkSync(path);
+    StorageIO.remove(path);
   }
 
   private static without<T>(record: Record<string,T>, id: string): Record<string,T> {

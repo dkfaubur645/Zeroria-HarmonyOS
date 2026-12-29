@@ -1,3 +1,4 @@
+import { UiFeedback } from '../data/UiFeedback';
 import { InkTheme } from '../data/InkTheme'
 import { InkIcon } from './InkIcon'
 import { discoverySheet } from './NovelDownloads'
@@ -6,7 +7,17 @@ import { BookRecord } from '../model/Models'
 import { util } from '@kit.ArkTS'
 import { preferences } from '@kit.ArkData'
 import { common } from '@kit.AbilityKit'
+import { UIContext } from '@kit.ArkUI'
 import { RankBook, FQ_SITE, FqPage, FqCategory, fetchChart, rankPath } from '../data/FanqieCharts'
+
+function openPlaza(ui: UIContext): preferences.Preferences | undefined {
+  try {
+    return preferences.getPreferencesSync(ui.getHostContext() as common.UIAbilityContext, { name: 'plaza' });
+  } catch (_) {
+    console.warn('Cannot open plaza preferences');
+    return undefined;
+  }
+}
 
 class Board {
   name: string = ''
@@ -182,16 +193,30 @@ export struct Plaza {
     }
   }
   private read(file: string): string {
-    const raw = this.getUIContext().getHostContext()!.resourceManager.getRawFileContentSync(file)
-    return util.TextDecoder.create('utf-8').decodeToString(raw)
+    try {
+      const raw = this.getUIContext().getHostContext()!.resourceManager.getRawFileContentSync(file);
+      return util.TextDecoder.create('utf-8').decodeToString(raw);
+    } catch (_) {
+      throw new Error('起点榜单资源读取失败');
+    }
   }
   aboutToAppear(): void {
-    this.db = preferences.getPreferencesSync(this.getUIContext().getHostContext() as common.UIAbilityContext, {name:'plaza'})
-    this.catalog = JSON.parse(this.read('QidianBoards.json')) as Catalog
-    this.script = this.read('QidianBoardScript.js')
-    this.mobile = this.read('QidianCharts.js')
-    this.female = this.db.getSync('female',false) as boolean
-    this.fanqie = this.db.getSync('fanqie',false) as boolean
+    this.db = openPlaza(this.getUIContext());
+    try {
+      this.catalog = JSON.parse(this.read('QidianBoards.json')) as Catalog;
+      this.script = this.read('QidianBoardScript.js');
+      this.mobile = this.read('QidianCharts.js');
+    } catch (_) {
+      UiFeedback.toast(this.getUIContext(), '起点榜单资源读取失败，可打开原榜或切换至番茄');
+    }
+    try {
+      if (this.db) {
+        this.female = this.db.getSync('female', false) as boolean;
+        this.fanqie = this.db.getSync('fanqie', false) as boolean;
+      }
+    } catch (_) {
+      UiFeedback.toast(this.getUIContext(), '未能读取榜单偏好，使用默认设置');
+    }
   }
   aboutToDisappear(): void { this.serial++; this.attached=false; this.started = false; this.renderBoard=false; this.boardReady=false }
   private host(): string { return this.female ? 'qdmm.com' : 'qidian.com' }
@@ -208,13 +233,12 @@ export struct Plaza {
       'https://www.' + this.host() + (this.level === 1 ? '/rank/' : this.path())
   }
   private open(url: string): void {
-    this.getUIContext().getRouter().pushUrl({url:'pages/Browser',params:{initialUrl:url}})
+    UiFeedback.push(this.getUIContext(), {url:'pages/Browser',params:{initialUrl:url}})
   }
   private channel(f: boolean): void {
     if (f === this.female) return
     this.female = f
-    this.db?.putSync('female',f)
-    this.db?.flush()
+    UiFeedback.save(this.getUIContext(), this.db, 'female', f)
     this.homeMonthly = new Ranking()
     this.picks = []
     this.rotation = 0
@@ -227,8 +251,7 @@ export struct Plaza {
     this.serial++
     this.busy = false
     this.fanqie = fq
-    this.db?.putSync('fanqie',fq)
-    this.db?.flush()
+    UiFeedback.save(this.getUIContext(), this.db, 'fanqie', fq)
     this.scroller.scrollEdge(Edge.Top)
     if (!fq && this.started) this.load()
   }
@@ -257,11 +280,17 @@ export struct Plaza {
     // Match the document at extraction time, not the pending navigation URL.
     const guarded = '(location.origin+location.pathname.replace(/\\/$/,"")===' + JSON.stringify(url.slice(0,-1)) +
       ' && document.readyState!=="loading") ? ('+script.trim()+') : ""'
-    const cached = this.db?.getSync(key,'') as string
     let old = empty
-    if (cached) {
-      try { old = JSON.parse(cached) as Ranking } catch (_) {}
+    try {
+      const cached = this.db?.getSync(key,'') as string;
+      if (cached) {
+        const ranking = JSON.parse(cached) as Ranking;
+        if (ranking && Array.isArray(ranking.books)) old = ranking;
+      }
+    } catch (_) {
+      console.warn('Cannot read cached chart, attempting refresh');
     }
+    if (!script.trim()) return more ? empty : old;
     if (desktop && !more && !this.refreshing && Date.now()-old.time < 900000) return old
     try {
       if (!more || desktop || web.getUrl().split('?')[0]!==url) {
@@ -305,9 +334,10 @@ export struct Plaza {
         try {
           p.books.forEach((b:RankBook)=>{ if (b.author) this.db?.putSync(coverKey(b.title,b.author),b.id) })
           if (!more && JSON.stringify(p).length<18000) this.db?.putSync(key,JSON.stringify(p))
-          this.db?.flush()
+          this.db?.flush().catch(() => console.warn('Cannot persist cached chart'));
         } catch (_) {
           // Preference size limits must not discard a successfully parsed page.
+          console.warn('Cannot store cached chart');
         }
         return p
       }
@@ -322,9 +352,13 @@ export struct Plaza {
 
   private attachBoard(): void {
     // Request the desktop layout only in this Web, independently of the mobile homepage.
-    const engine = this.boardWeb.getUserAgent().match(/Chrome\/[\d.]+/)
-    this.boardWeb.setCustomUserAgent('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) ' +
-      (engine ? engine[0] : 'Chrome/132.0.0.0') + ' Safari/537.36')
+    try {
+      const engine = this.boardWeb.getUserAgent().match(/Chrome\/[\d.]+/)
+      this.boardWeb.setCustomUserAgent('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) ' +
+        (engine ? engine[0] : 'Chrome/132.0.0.0') + ' Safari/537.36')
+    } catch (_) {
+      console.warn('Cannot configure chart WebView, using default user agent');
+    }
     setTimeout(()=>this.beginBoard(),500)
   }
   private beginBoard(): void {
@@ -764,7 +798,7 @@ struct FanqiePanel {
   private cache: Map<string,FqPage> = new Map<string,FqPage>()
 
   aboutToAppear(): void {
-    this.db = preferences.getPreferencesSync(this.getUIContext().getHostContext() as common.UIAbilityContext,{name:'plaza'})
+    this.db = openPlaza(this.getUIContext())
     this.reload()
   }
   aboutToDisappear(): void { this.homeTicket++; this.rankTicket++ }
@@ -772,12 +806,20 @@ struct FanqiePanel {
   private cachePrefix(): string { return this.female ? 'fq.female.' : 'fq.male.' }
   private path(): string { return rankPath(this.female,this.fresh,this.category.id) }
   private reload(): void {
-    const id = this.db?.getSync(this.cachePrefix()+'id','') as string
-    const label = this.db?.getSync(this.cachePrefix()+'name','') as string
-    if (label && /^[0-9]{1,9}$/.test(id)) this.category = {id:id,name:label}
-    else if (this.female) this.category = {id:'749',name:'青春甜宠'}
-    else this.category = {id:'1140',name:'东方仙侠'}
-    this.fresh = this.db?.getSync(this.cachePrefix()+'fresh',false) as boolean
+    this.category = this.female ? { id: '749', name: '青春甜宠' } : { id: '1140', name: '东方仙侠' };
+    this.fresh = false;
+    try {
+      if (this.db) {
+        const prefix = this.cachePrefix();
+        const id = this.db.getSync(prefix + 'id', '') as string;
+        const label = this.db.getSync(prefix + 'name', '') as string;
+        const fresh = this.db.getSync(prefix + 'fresh', false) as boolean;
+        if (label && /^[0-9]{1,9}$/.test(id)) this.category = { id: id, name: label };
+        this.fresh = fresh;
+      }
+    } catch (_) {
+      UiFeedback.toast(this.getUIContext(), '未能读取番茄榜单偏好，使用默认分类');
+    }
     this.rotation = 0
     this.options = []
     this.home()
@@ -824,11 +866,22 @@ struct FanqiePanel {
   }
 
   private switched(): void {
-    this.db?.putSync(this.cachePrefix()+'fresh',this.fresh)
-    this.db?.putSync(this.cachePrefix()+'id',this.category.id)
-    this.db?.putSync(this.cachePrefix()+'name',this.category.name)
-    this.db?.flush()
+    this.persistCategory();
     this.rank()
+  }
+
+  private async persistCategory(): Promise<void> {
+    const ui = this.getUIContext();
+    try {
+      if (!this.db) throw new Error('Preferences unavailable');
+      const prefix = this.cachePrefix();
+      this.db.putSync(prefix + 'fresh', this.fresh);
+      this.db.putSync(prefix + 'id', this.category.id);
+      this.db.putSync(prefix + 'name', this.category.name);
+      await this.db.flush();
+    } catch (_) {
+      UiFeedback.toast(ui, '当前榜单分类未能保存，重启后可能恢复原值');
+    }
   }
 
   @Builder
@@ -962,14 +1015,22 @@ export struct CoverResolver {
   private attempted:Set<string>=new Set<string>()
   aboutToAppear():void{
     this.active=true
-    this.db=preferences.getPreferencesSync(this.getUIContext().getHostContext() as common.UIAbilityContext,{name:'plaza'})
+    this.db = openPlaza(this.getUIContext())
     this.scan()
   }
   aboutToDisappear():void{ this.active=false }
   private async scan():Promise<void>{
-    if(!this.active || this.busy)return
-    const book=this.books.find((b:BookRecord)=>!b.coverPath && !!b.downloadKey && !!b.author && b.author!=='未知作者' &&
-      !this.attempted.has(b.id) && !this.db?.getSync(coverKey(b.title,b.author),''))
+    const db = this.db;
+    if(!this.active || this.busy || !db)return
+    let candidate: BookRecord | undefined;
+    try {
+      candidate = this.books.find((b: BookRecord) => !b.coverPath && !!b.downloadKey && !!b.author &&
+        b.author !== '未知作者' && !this.attempted.has(b.id) && !db.getSync(coverKey(b.title,b.author), ''));
+    } catch (_) {
+      console.warn('Cannot read cached covers, skipping lookup');
+      return;
+    }
+    const book = candidate;
     if(!book)return
     if(!this.ready){this.needed=true;return}
     this.busy=true
@@ -989,13 +1050,15 @@ export struct CoverResolver {
         const hit=rows.find((item:RankBook)=>item.title.trim()===book.title.trim() &&
           item.author.split('·')[0].trim()===book.author.trim() && /^\d{1,16}$/.test(item.id))
         if(hit){
-          this.db?.putSync(coverKey(book.title,book.author),hit.id)
-          this.db?.flush()
-          this.revision++
+          db.putSync(coverKey(book.title,book.author),hit.id)
+          await db.flush();
+          if (this.active) this.revision++
         }
         break
       }
-    } catch(_){} finally {
+    } catch(_) {
+      console.warn('Cover lookup or cache update failed');
+    } finally {
       this.busy=false
       if(this.active)setTimeout(()=>this.scan(),900)
     }

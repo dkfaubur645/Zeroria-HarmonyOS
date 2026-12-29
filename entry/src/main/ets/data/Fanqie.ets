@@ -66,7 +66,11 @@ export class Fanqie {
     entry.set(asset.Tag.SECRET, new util.TextEncoder().encodeInto(JSON.stringify(config)))
     entry.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_FIRST_UNLOCKED)
     entry.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE)
-    asset.addSync(entry)
+    try {
+      asset.addSync(entry)
+    } catch (_) {
+      throw new Error('番茄接口配置未能保存，请解锁设备后重试')
+    }
   }
 
   static clear(): void {
