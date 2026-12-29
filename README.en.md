@@ -2,7 +2,7 @@
   <img src="AppScope/resources/base/media/background.png" width="88" alt="Zeroria app icon">
 </p>
 <h1 align="center">Zeroria · HarmonyOS</h1>
-<p align="center">Read TXT and EPUB on a HarmonyOS phone or tablet. Pick up where you left off on another device.</p>
+<p align="center">Read novels and comics on HarmonyOS. Choose which books to sync to each phone or tablet.</p>
 <p align="center">
   <a href="README.md">简体中文</a> · <a href="https://github.com/wjnocal/Zeroria-HarmonyOS/releases">Releases</a> · <a href="#build-and-run">Build and run</a> · <a href="#sync-and-backups">Sync and backups</a>
 </p>
@@ -22,7 +22,13 @@ Zeroria is a native HarmonyOS reader built with ArkTS and ArkUI, with a Chinese 
 - **Keep notes.** Long-press and select text to highlight it or add a note. Open 目录 to switch between chapters, bookmarks and notes. Drag the scrollbar to navigate a long chapter list.
 - **Review your reading.** 足迹 shows reading time, streaks and recent books. Set a daily goal or change the interface color under 我的.
 
-On supported HarmonyOS 7 devices, the bottom navigation and reading controls use the system’s immersive material when enabled. Other devices use a compatible style.
+On supported HarmonyOS 7 devices, the bottom navigation bar uses the system’s immersive material when enabled. Other devices use a compatible style.
+
+## Comics and illustrations
+
+Switch to 漫画 at the top of the shelf. Tap ＋ to import a CBZ, ZIP, comic EPUB or folder of images. Read in single-page, double-page or continuous mode and jump to a page using thumbnails.
+
+Use 在线搜索漫画 to browse all-ages manga on MangaDex or public all-ages comics and illustrations on Pixiv. Under 漫画源管理, enable xkcd or Bangumi metadata, or connect your own Komga or Kavita / OPDS library. Offline saving is available for authorized Pixiv and Komga content.
 
 ## Charts and online search
 
@@ -32,24 +38,27 @@ On supported HarmonyOS 7 devices, the bottom navigation and reading controls use
 | Fanqie | Explore featured titles and switch between the reading and new book charts by category. Open 原榜 to see rankings beyond the public preview. |
 | Discover (发现) | In 在线搜书, enter a title, author or supported book URL. Tap a grouped title to compare sources. In 网页浏览, open a chapter and switch to the reading view. |
 
-**From charts to search.** 在线搜这本书 starts a new search by title. Fanqie charts and public chapter lists work without any setup. To retrieve chapter text from the Fanqie source, configure a [compatible service](docs/fanqie-service.md) you are authorized to use under 我的 → 番茄小说. No such service is bundled.
+**From charts to search.** 在线搜这本书 starts a new search by title. Fanqie charts and public chapter lists work without any setup. Read public chapters, sign in on the Fanqie website for content your account can access, or configure an authorized [compatible service](docs/fanqie-service.md) under 我的 → 番茄小说（兼容服务）. The HarmonyOS app does not include the Tomato engine.
 
-**Read while downloading.** Select a source, preview the chapter list and choose TXT or EPUB. Start reading when the first chapter is ready. Later chapters download in the background and appear in order. Check progress under 发现 → 在线搜书 → 下载管理. To resume, choose the same book, source and format while the chapter list is unchanged. When new chapters are found, you can enable automatic updates for that book.
+**Preview chapters and update sources.** Open an available chapter from the table of contents and resume from 最近在线阅读. Check connections, update rules or roll back under 我的 → 通用设置 → 小说书源更新.
+
+**Read while downloading.** Select a source, preview the chapter list and choose TXT or EPUB. Start reading when the first chapter is ready. Later chapters download in the background and appear in order. Check progress under 我的 → 下载管理. To resume, choose the same book, source and format while the chapter list is unchanged. When new chapters are found, you can enable automatic updates for that book.
 
 ## Sync and backups
 
 1. Back up each device before the first sync. On HarmonyOS, choose 我的 → 备份数据.
 2. Under 我的 → WebDAV 同步, enter the HTTPS endpoint, username and app password. Use the same account and directory on all devices.
-3. Test the connection (测试连接), save (保存) and start a two-way sync (立即双向同步). Sync the first device before switching, then sync the second before reading.
-
-HarmonyOS shares `NovelReaderSync/manifest.json` with [Android](https://github.com/wjnocal/Zeroria-Android) and [iOS](https://github.com/wjnocal/Zeroria-iOS). Books, reading positions, bookmarks, notes and reading statistics sync over WebDAV. Leave the server directory name unchanged.
+3. Test the connection (测试连接), then save and preview the cloud shelf (保存并预览云端书架). If already enabled, tap 打开云端书架.
+4. Upload selected books from 本机, receive books from 云端 and assign books to devices under 设备. Choose whether to sync content, reading positions, bookmarks and notes. Anyone with the same WebDAV credentials can read uploaded data.
 
 > [!IMPORTANT]
-> Deletions propagate across devices. HarmonyOS JSON backups contain saved chapters and personal reading data. Restore (我的 → 恢复数据) updates chapters and reading positions for matching titles and authors. Finish or cancel downloads and make a fresh backup first. Use WebDAV, not local JSON backups, to move between platforms.
+> Enabling selective sync preserves the legacy `NovelReaderSync/manifest.json` but sends future changes only through the new protocol. Use 旧版全量同步 until all your devices support selective sync. Check the scope before deleting books, as deletions can affect other devices.
+
+Back up the current library before restoring. Preview a backup under 我的 → 恢复数据 or choose a local recovery point under 我的 → 本机恢复点.
 
 ## Build and run
 
-The [1.3.0 source tree](docs/release-v1.3.0.md) targets phones and tablets running **HarmonyOS 6.1 (API 23)** or later. See [Releases](https://github.com/wjnocal/Zeroria-HarmonyOS/releases) for published versions.
+The [2.0.0 source tree](docs/release-v2.0.0.md) targets phones and tablets running **HarmonyOS 6.1 (API 23)** or later. See [Releases](https://github.com/wjnocal/Zeroria-HarmonyOS/releases) for published versions.
 
 1. Open the repository root in DevEco Studio 26, install HarmonyOS SDK API 26 and let dependencies sync.
 2. Configure your own signing profile for `default` under Project Structure → Project → Signing Configs. Your debug profile must authorize the test device.
@@ -79,7 +88,7 @@ Download tests start a loopback server. Chart tests use fixtures unless you set 
 
 ## Data and artwork
 
-WebDAV settings stay in the app sandbox. Sync sends books and reading data to your server. Search, charts, cover matching, browsing and downloads contact third-party sites. Some [sources](entry/src/main/resources/rawfile/online_sources.json) use HTTP. Keep signing files, account details, server addresses, tokens and backups private.
+WebDAV credentials stay in the system’s secure storage on your device. Sync sends books and reading data to your server. Search, charts, cover matching, browsing and downloads contact third-party sites. Some [sources](entry/src/main/resources/rawfile/online_sources.json) use HTTP. Keep signing files, account details, server addresses, tokens and backups private.
 
 Zeroria is a personal learning project, not an official Qidian or Fanqie client. Source rules draw on [freeok/so-novel](https://github.com/freeok/so-novel). Third-party pages may change or become unavailable. Only access and download content you have permission to use.
 

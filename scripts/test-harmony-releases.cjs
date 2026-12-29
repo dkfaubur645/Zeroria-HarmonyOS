@@ -43,6 +43,16 @@ async function main(){
   assert.match(parse().message,/无需降级/);assert.match(parse().help,/未签名/);
   assert.match(parse({},{...local,version:'1.3.0'}).message,/最新/);
   assert.equal(parse({},{...local,version:'1.2.5'}).newer,true);
+  const v2File='Zeroria-HarmonyOS-v2.0.0-unsigned.hap';
+  const v2={tag_name:'v2.0.0',name:'Zeroria 2.0.0',html_url:releases+'/tag/v2.0.0',
+    assets:[{name:v2File,size:1024,browser_download_url:releases+'/download/v2.0.0/'+v2File}]};
+  for(const version of ['1.3.0','1.3.47']){
+    const update=parse(v2,{...local,version});
+    assert.equal(update.newer,true);
+    assert.equal(update.unsigned,true);
+    assert.match(update.help,/未签名/);
+  }
+  assert.equal(parse(v2,{...local,version:'2.0.0'}).newer,false);
   assert.equal(parse({},{...local,version:''}).newer,false);
   assert.equal(parse().link,metadata.html_url);
   assert.ok(!/https|<img|\u202e/.test(parse().notes));
